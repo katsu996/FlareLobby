@@ -1248,7 +1248,10 @@ describe("@flarelobby/client matchmaking", () => {
 
     await expect(
       client.joinMatchmaking(pool, { reconnect: { baseDelayMs: -1 } }),
-    ).rejects.toMatchObject({ code: "INVALID_PAYLOAD" });
+    ).rejects.toMatchObject({
+      code: "INVALID_PAYLOAD",
+      message: "Payload の形式が正しくありません。",
+    });
     await expect(
       client.joinMatchmaking(pool, { reconnect: { jitterRatio: 1.5 } }),
     ).rejects.toMatchObject({ code: "INVALID_PAYLOAD" });

@@ -22,6 +22,7 @@ import type {
 } from "./client.js";
 import {
   createRoomHandle,
+  normalizeRoomReconnectOptions,
   type CustomRoomTransport,
   type PlayerRoom,
   type RoomConnectionResult,
@@ -30,10 +31,6 @@ import {
 
 const MATCHMAKING_EVENT = "matchmaking.ticket";
 const DEFAULT_MATCHMAKING_EVENT_PATH = "/v1/matchmaking";
-const DEFAULT_RECONNECT_MAX_ATTEMPTS = 5;
-const DEFAULT_RECONNECT_BASE_DELAY_MS = 250;
-const DEFAULT_RECONNECT_MAX_DELAY_MS = 30_000;
-const DEFAULT_RECONNECT_JITTER_RATIO = 0.2;
 
 /** `joinMatchmaking()` と `findMatch()` で指定できる Pool の参照です。 */
 export type MatchmakingPoolReference = MatchmakingPool | string;
@@ -220,13 +217,6 @@ interface TicketWaiter<TApp extends AnyFlareLobbyApp> {
   readonly signal?: AbortSignal;
   abortListener?: () => void;
   aborted: boolean;
-}
-
-export interface NormalizedReconnectOptions {
-  readonly maxAttempts: number;
-  readonly baseDelayMs: number;
-  readonly maxDelayMs: number;
-  readonly jitterRatio: number;
 }
 
 interface PendingMatchmakingOperation {
@@ -455,7 +445,7 @@ class MatchmakingTicketImpl<
   private snapshotState: MatchmakingTicketSnapshot<TApp>;
   private readonly poolId: string;
   private readonly transport: MatchmakingTransport<TApp>;
-  private readonly reconnectOptions: NormalizedReconnectOptions;
+  private readonly reconnectOptions: Required<RoomReconnectOptions>;
   private readonly roomReconnectOptions: RoomReconnectOptions | undefined;
   private readonly progressListeners = new Set<
     MatchmakingProgressListener<TApp>
@@ -1383,49 +1373,6 @@ function getPoolSearchPolicy(
  * Room・マッチメイキング・パーティーで共通の再接続設定の正規化です。
  * 不正な値は既定値への置き換えではなく `INVALID_PAYLOAD` で拒否します。
  */
-export function normalizeRoomReconnectOptions(
-  options: RoomReconnectOptions | undefined,
-): NormalizedReconnectOptions {
-  const maxAttempts = normalizeReconnectInteger(
-    options?.maxAttempts,
-    DEFAULT_RECONNECT_MAX_ATTEMPTS,
-    0,
-  );
-  const baseDelayMs = normalizeReconnectInteger(
-    options?.baseDelayMs,
-    DEFAULT_RECONNECT_BASE_DELAY_MS,
-    0,
-  );
-  const maxDelayMs = normalizeReconnectInteger(
-    options?.maxDelayMs,
-    Math.max(DEFAULT_RECONNECT_MAX_DELAY_MS, baseDelayMs),
-    baseDelayMs,
-  );
-  const jitterRatio = options?.jitterRatio ?? DEFAULT_RECONNECT_JITTER_RATIO;
-
-  if (!isFiniteNumber(jitterRatio) || jitterRatio < 0 || jitterRatio > 1) {
-    throw new FlareLobbyError("INVALID_PAYLOAD");
-  }
-
-  return { maxAttempts, baseDelayMs, maxDelayMs, jitterRatio };
-}
-
-function normalizeReconnectInteger(
-  value: number | undefined,
-  fallback: number,
-  minimum: number,
-): number {
-  const normalized = value ?? fallback;
-  if (
-    !Number.isSafeInteger(normalized) ||
-    normalized < minimum ||
-    normalized > 2 ** 31 - 1
-  ) {
-    throw new FlareLobbyError("INVALID_PAYLOAD");
-  }
-  return normalized;
-}
-
 function ticketStatusRank(status: MatchmakingTicketStatus): number {
   switch (status) {
     case "creating":

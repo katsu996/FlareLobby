@@ -592,13 +592,6 @@ function parseListPage<TApp extends AnyFlareLobbyApp>(
   });
 }
 
-interface NormalizedRoomReconnectOptions {
-  readonly maxAttempts: number;
-  readonly baseDelayMs: number;
-  readonly maxDelayMs: number;
-  readonly jitterRatio: number;
-}
-
 interface ParsedRoomSnapshotEvent<TApp extends AnyFlareLobbyApp> {
   readonly snapshot: RoomSnapshot<TApp>;
   readonly resumeToken?: string;
@@ -621,7 +614,7 @@ class RoomImpl<
   private closeRequestedForReconnect:
     | FlareLobbyWebSocketConnection<TApp>
     | undefined;
-  private readonly reconnectOptions: NormalizedRoomReconnectOptions;
+  private readonly reconnectOptions: Required<RoomReconnectOptions>;
   private readonly snapshotListeners = new Set<RoomSnapshotListener<TApp>>();
   private readonly eventListeners = new Map<string, Set<RoomEventListener>>();
   private readonly messageListeners = new Map<
@@ -644,7 +637,10 @@ class RoomImpl<
     this.participantRoleState = participantRole;
     this.snapshotState = freezeSnapshot(snapshot);
     this.connection = connection;
-    this.reconnectOptions = normalizeReconnectOptions(reconnectOptions);
+    this.reconnectOptions = normalizeRoomReconnectOptions(
+      reconnectOptions,
+      "detailed",
+    );
     this.attachConnection(connection);
     if (!this.reconnectingState && !this.closedState) {
       this.setStatus("connected");
@@ -1205,9 +1201,33 @@ class RoomImpl<
   }
 }
 
-function normalizeReconnectOptions(
+export function normalizeRoomReconnectOptions(
   options: RoomReconnectOptions | undefined,
-): NormalizedRoomReconnectOptions {
+  errorMessage: "default" | "detailed" = "default",
+): Required<RoomReconnectOptions> {
+  function invalidPayload(message: string): FlareLobbyError {
+    return new FlareLobbyError(
+      "INVALID_PAYLOAD",
+      errorMessage === "detailed" ? { message } : undefined,
+    );
+  }
+
+  function normalizeReconnectInteger(
+    value: number | undefined,
+    fallback: number,
+    minimum: number,
+  ): number {
+    const normalized = value ?? fallback;
+    if (
+      !Number.isSafeInteger(normalized) ||
+      normalized < minimum ||
+      normalized > 2 ** 31 - 1
+    ) {
+      throw invalidPayload("再接続設定は安全な範囲の整数で指定してください。");
+    }
+    return normalized;
+  }
+
   const maxAttempts = normalizeReconnectInteger(
     options?.maxAttempts,
     DEFAULT_RECONNECT_MAX_ATTEMPTS,
@@ -1231,9 +1251,7 @@ function normalizeReconnectOptions(
     jitterRatio < 0 ||
     jitterRatio > 1
   ) {
-    throw new FlareLobbyError("INVALID_PAYLOAD", {
-      message: "jitterRatio は 0 から 1 の範囲で指定してください。",
-    });
+    throw invalidPayload("jitterRatio は 0 から 1 の範囲で指定してください。");
   }
 
   return {
@@ -1242,24 +1260,6 @@ function normalizeReconnectOptions(
     maxDelayMs,
     jitterRatio,
   };
-}
-
-function normalizeReconnectInteger(
-  value: number | undefined,
-  fallback: number,
-  minimum: number,
-): number {
-  const normalized = value ?? fallback;
-  if (
-    !Number.isSafeInteger(normalized) ||
-    normalized < minimum ||
-    normalized > 2 ** 31 - 1
-  ) {
-    throw new FlareLobbyError("INVALID_PAYLOAD", {
-      message: "再接続設定は安全な範囲の整数で指定してください。",
-    });
-  }
-  return normalized;
 }
 
 function isRetryableReconnectError(code: FlareLobbyErrorCode): boolean {

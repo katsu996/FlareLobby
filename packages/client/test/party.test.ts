@@ -591,7 +591,10 @@ describe("@flarelobby/client party", () => {
 
     await expect(
       client.createParty({ reconnect: { jitterRatio: 5 } }),
-    ).rejects.toMatchObject({ code: "INVALID_PAYLOAD" });
+    ).rejects.toMatchObject({
+      code: "INVALID_PAYLOAD",
+      message: "Payload の形式が正しくありません。",
+    });
     await expect(
       client.createParty({ reconnect: { maxAttempts: -1 } }),
     ).rejects.toMatchObject({ code: "INVALID_PAYLOAD" });

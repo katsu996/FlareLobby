@@ -817,12 +817,18 @@ describe("@flarelobby/client custom room API", () => {
 
     await expect(
       client.createCustomRoom({ reconnect: { jitterRatio: 2 } }),
-    ).rejects.toMatchObject({ code: "INVALID_PAYLOAD" });
+    ).rejects.toMatchObject({
+      code: "INVALID_PAYLOAD",
+      message: "jitterRatio は 0 から 1 の範囲で指定してください。",
+    });
     await expect(
       client.createCustomRoom({
         reconnect: { baseDelayMs: Number.MAX_SAFE_INTEGER },
       }),
-    ).rejects.toMatchObject({ code: "INVALID_PAYLOAD" });
+    ).rejects.toMatchObject({
+      code: "INVALID_PAYLOAD",
+      message: "再接続設定は安全な範囲の整数で指定してください。",
+    });
     await expect(
       client.joinCustomRoom({
         invitationCode: "ABC123",

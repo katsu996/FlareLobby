@@ -8,18 +8,17 @@ import type {
   RequestId,
   Timestamp,
 } from "@flarelobby/core";
+import type {
+  MatchmakingJoinOptions,
+  MatchmakingPoolReference,
+  MatchmakingTicket,
+  MatchmakingTicketCancelOptions,
+  MatchmakingTicketSnapshot,
+} from "./matchmaking.js";
 import {
   normalizeRoomReconnectOptions,
-  type MatchmakingJoinOptions,
-  type MatchmakingPoolReference,
-  type MatchmakingTicket,
-  type MatchmakingTicketCancelOptions,
-  type MatchmakingTicketSnapshot,
-  type NormalizedReconnectOptions,
-} from "./matchmaking.js";
-import type {
-  CustomRoomTransport,
-  RoomReconnectOptions,
+  type CustomRoomTransport,
+  type RoomReconnectOptions,
 } from "./custom-room.js";
 
 const DEFAULT_PARTY_PATH = "/v1/parties";
@@ -342,7 +341,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
   private snapshotState: PartySnapshot;
   private dissolvedState = false;
   private readonly transport: PartyTransport<TApp>;
-  private readonly reconnectOptions: NormalizedReconnectOptions;
+  private readonly reconnectOptions: Required<RoomReconnectOptions>;
   private readonly updateListeners = new Set<PartyUpdateListener>();
   private readonly statusListeners = new Set<PartyConnectionStatusListener>();
   private connection: RawJsonEventConnection | undefined;
