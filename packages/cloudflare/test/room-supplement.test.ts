@@ -1,72 +1,14 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
-import {
-  createGatewayPrincipalEnvelope,
-  RoomDurableObject,
-} from "../src/index.js";
+import { RoomDurableObject } from "../src/index.js";
 import type { RoomInitializationOptions } from "../src/index.js";
 
-function createRoomOptions(
-  roomId: string,
-  overrides: Partial<RoomInitializationOptions> = {},
-): RoomInitializationOptions {
-  return {
-    room: {
-      id: roomId,
-      kind: "custom",
-      invitationCode: "4F9K2D",
-      visibility: "unlisted",
-      settings: { map: "forest" },
-      metadata: { title: "検証ルーム" },
-    },
-    host: {
-      participantId: "participant-host",
-      playerId: "player-host",
-    },
-    participants: [
-      {
-        kind: "player",
-        id: "participant-host",
-        player: { id: "player-host" },
-        teamId: null,
-        ready: false,
-      },
-    ],
-    teams: [{ id: "red" }, { id: "blue" }],
-    maxPlayers: 4,
-    finishedRoomRetentionMs: 60_000,
-    ...overrides,
-  };
-}
-
-async function createGatewayPrincipal(
-  principalId: string,
-  playerId = principalId,
-): Promise<{ readonly token: string }> {
-  const result = await createGatewayPrincipalEnvelope(
-    env.FLARE_LOBBY_TOKEN_SECRET,
-    { id: principalId, playerId },
-  );
-
-  if (!result.ok) {
-    throw new Error("Gateway 主体証明を作成できません。");
-  }
-
-  return result.value;
-}
-
-async function readErrorCode(
-  operation: () => Promise<unknown>,
-): Promise<string | undefined> {
-  try {
-    await operation();
-  } catch (error) {
-    return (error as { code?: string }).code;
-  }
-
-  return undefined;
-}
+import {
+  createRoomOptions,
+  createGatewayPrincipal,
+  readErrorCode,
+} from "./room-fixtures.js";
 
 async function initializeRoom(
   overrides: Partial<RoomInitializationOptions> = {},
@@ -231,19 +173,10 @@ describe("Room 追加の分岐", () => {
     const unknownResult = await runInDurableObject(
       stub,
       (instance: RoomDurableObject) =>
-        (
-          instance as unknown as {
-            processCustomRoomIndexOperation(op: {
-              operationId: string;
-              dueAt: number;
-              kind: string;
-              payloadJson: string;
-            }): Promise<boolean>;
-          }
-        ).processCustomRoomIndexOperation({
+        instance["indexSync"].processCustomRoomIndexOperation({
           operationId: "unknown-kind-operation",
           dueAt,
-          kind: "bogus_kind",
+          kind: "bogus_kind" as never,
           payloadJson: "{}",
         }),
     );
@@ -400,14 +333,7 @@ describe("Room 追加の分岐", () => {
     const resumed = await runInDurableObject(
       stub,
       async (instance: RoomDurableObject) =>
-        (
-          instance as unknown as {
-            readResumeEvents(
-              lastRevision: number | null,
-              currentRevision: number,
-            ): { readonly useSnapshot: boolean };
-          }
-        ).readResumeEvents(0, 1),
+        instance["persistence"].readResumeEvents(0, 1),
     );
     expect(resumed.useSnapshot).toBe(true);
 
@@ -422,14 +348,7 @@ describe("Room 追加の分岐", () => {
     const resumedKind = await runInDurableObject(
       stub,
       async (instance: RoomDurableObject) =>
-        (
-          instance as unknown as {
-            readResumeEvents(
-              lastRevision: number | null,
-              currentRevision: number,
-            ): { readonly useSnapshot: boolean };
-          }
-        ).readResumeEvents(0, 1),
+        instance["persistence"].readResumeEvents(0, 1),
     );
     expect(resumedKind.useSnapshot).toBe(true);
   });
@@ -551,11 +470,7 @@ describe("Room 追加の分岐", () => {
     const result = await runInDurableObject(
       stub,
       async (instance: RoomDurableObject) => {
-        const room = await (
-          instance as unknown as {
-            readRoomRow(): Record<string, unknown>;
-          }
-        ).readRoomRow();
+        const room = await instance["persistence"].readRoomRow();
         return (
           instance as unknown as {
             expireDisconnectedParticipant(
@@ -635,11 +550,7 @@ describe("Room 追加の分岐", () => {
 
     // 設定が壊れていても一覧同期の呼び出し自体は成功扱いになる。
     await runInDurableObject(stub, async (instance: RoomDurableObject) => {
-      await (
-        instance as unknown as {
-          enqueueCustomRoomIndexSync(): Promise<void>;
-        }
-      ).enqueueCustomRoomIndexSync();
+      await instance["indexSync"].enqueueCustomRoomIndexSync();
     });
   });
 });

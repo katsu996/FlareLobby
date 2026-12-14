@@ -1,13 +1,6 @@
-import {
-  decodeServerMessage,
-  encodeProtocolMessage,
-  FlareLobbyError,
-  isFlareLobbyErrorCode,
-  PROTOCOL_VERSION,
-} from "@flarelobby/core";
+import { FlareLobbyError, isFlareLobbyErrorCode } from "@flarelobby/core";
 import type {
   AnyFlareLobbyApp,
-  ClientCommandEnvelope,
   FlareLobbyErrorCode,
   FlareLobbyApp,
   FlareLobbyErrorPayload,
@@ -16,7 +9,6 @@ import type {
   Revision,
   RequestId,
   ServerEventEnvelope,
-  ServerMessage,
 } from "@flarelobby/core";
 import { createCustomRoomApi } from "./custom-room.js";
 import type {
@@ -48,20 +40,19 @@ import type {
   Party,
   RawJsonEventConnection,
 } from "./party.js";
+import { FlareLobbyWebSocketConnectionImpl } from "./connection/websocket.js";
+import { RawJsonEventConnectionImpl } from "./connection/event-stream.js";
+import { isNonEmptyString } from "./connection/socket.js";
+import {
+  normalizeTimeoutOption,
+  normalizeTimeoutDefault,
+  resolveTimeoutMs,
+  throwIfAborted,
+  openWithTimeout,
+} from "./connection/timeout.js";
 
-const WEBSOCKET_OPEN = 1;
-const WEBSOCKET_CLOSED = 3;
 const DEFAULT_WEBSOCKET_PROTOCOL = "flarelobby.v1";
 const AUTHENTICATION_PROTOCOL_PREFIX = "flarelobby.auth.";
-/** タイマーの overflow を防ぐためのタイムアウト上限です。 */
-const MAX_TIMEOUT_MS = 2_147_483_647;
-
-/** リスナー未登録時に保持するイベント上限です。超過分は古いものから破棄します。 */
-const MAX_QUEUED_EVENTS = 100;
-
-/** 生 JSON イベント接続でリスナー未登録時に保持するメッセージ上限です。 */
-const MAX_QUEUED_MESSAGES = 100;
-
 /** 標準 fetch を差し替えるための関数契約です。 */
 export type FetchImplementation = (
   input: RequestInfo | URL,
@@ -602,375 +593,78 @@ class FlareLobbyClientImpl<
       path,
       options.lastRevision,
     );
-
-    if (timeoutMs === undefined) {
-      const authenticationToken =
-        token === undefined ? await this.readAccessToken() : token;
-      this.assertActive();
-      throwIfAborted(options.signal);
-
-      const protocols = createWebSocketProtocols(
-        options.protocols,
-        authenticationToken,
-      );
-      const socket = this.createWebSocket(url, protocols);
-      const connection = new FlareLobbyWebSocketConnectionImpl(
-        socket,
-        this.requestIdFactory,
-        options.knownEventTypes,
-        () => this.connections.delete(connection),
-        this.commandTimeoutMs,
-      );
-      this.connections.add(connection);
-
-      try {
-        /* v8 ignore next -- 生成と待機開始の間に割り込みは入らないため、破棄済みでの到達は起きない防御です。 */
-        if (this.disposedState) {
-          connection.close(1000, "client disposed");
-          this.connections.delete(connection);
-          throw new FlareLobbyError("CANCELLED");
-        }
-
-        await connection.waitForOpen(options.signal);
-        this.assertActive();
-        return connection as FlareLobbyWebSocketConnection<TApp>;
-      } catch (error) {
-        connection.close();
-        this.connections.delete(connection);
-        throw normalizeClientError(error, "CONNECTION_FAILED");
-      }
-    }
-
-    return this.connectWithTimeout(url, options, token, timeoutMs);
+    return this.openConnection(
+      url,
+      options,
+      token,
+      timeoutMs,
+      this.connections,
+      (socket, onClosed) =>
+        new FlareLobbyWebSocketConnectionImpl(
+          socket,
+          this.requestIdFactory,
+          options.knownEventTypes,
+          onClosed,
+          this.commandTimeoutMs,
+        ),
+    ) as Promise<FlareLobbyWebSocketConnection<TApp>>;
   }
 
-  private connectWithTimeout(
-    url: URL,
-    options: ClientWebSocketOptions,
-    token: string | undefined,
-    timeoutMs: number,
-  ): Promise<FlareLobbyWebSocketConnection<TApp>> {
-    const userSignal = options.signal;
-    const disposeSignal = this.disposeController.signal;
-
-    return new Promise<FlareLobbyWebSocketConnection<TApp>>(
-      (resolve, reject) => {
-        let settled = false;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        let connection: FlareLobbyWebSocketConnectionImpl | undefined;
-
-        const cleanup = (): void => {
-          if (timer !== undefined) {
-            clearTimeout(timer);
-            timer = undefined;
-          }
-          if (userSignal !== undefined) {
-            userSignal.removeEventListener("abort", onUserAbort);
-          }
-          disposeSignal.removeEventListener("abort", onDispose);
-        };
-        const doResolve = (
-          value: FlareLobbyWebSocketConnection<TApp>,
-        ): void => {
-          /* v8 ignore next -- 確定時に待機解除するため、二重確定は起きない防御です。 */
-          if (settled) {
-            return;
-          }
-          settled = true;
-          cleanup();
-          resolve(value);
-        };
-        const doReject = (error: FlareLobbyError): void => {
-          /* v8 ignore next -- 確定時に待機解除するため、二重確定は起きない防御です。 */
-          if (settled) {
-            return;
-          }
-          settled = true;
-          cleanup();
-          if (connection !== undefined) {
-            connection.close();
-            this.connections.delete(connection);
-          }
-          reject(error);
-        };
-        const onUserAbort = (): void => {
-          doReject(new FlareLobbyError("CANCELLED"));
-        };
-        const onDispose = (): void => {
-          doReject(new FlareLobbyError("CANCELLED"));
-        };
-        const onTimeout = (): void => {
-          doReject(new FlareLobbyError("TIMEOUT"));
-        };
-
-        timer = setTimeout(onTimeout, timeoutMs);
-        if (userSignal !== undefined) {
-          userSignal.addEventListener("abort", onUserAbort, { once: true });
-        }
-        disposeSignal.addEventListener("abort", onDispose, { once: true });
-
-        void (async (): Promise<void> => {
-          try {
-            const authenticationToken =
-              token === undefined ? await this.readAccessToken() : token;
-            if (settled) {
-              return;
-            }
-
-            let protocols: readonly string[];
-            try {
-              protocols = createWebSocketProtocols(
-                options.protocols,
-                authenticationToken,
-              );
-            } catch (error) {
-              /* v8 ignore next -- 生成は同期的で割り込みが入らないため、確定済みでの到達は起きない防御です。 */
-              if (settled) {
-                return;
-              }
-              doReject(normalizeClientError(error, "CONNECTION_FAILED"));
-              return;
-            }
-
-            let socket: WebSocket;
-            try {
-              socket = this.createWebSocket(url, protocols);
-            } catch (error) {
-              /* v8 ignore next -- 生成は同期的で割り込みが入らないため、確定済みでの到達は起きない防御です。 */
-              if (settled) {
-                return;
-              }
-              doReject(normalizeClientError(error, "CONNECTION_FAILED"));
-              return;
-            }
-
-            /* v8 ignore next -- 生成は同期的で割り込みが入らないため、確定済みでの到達は起きない防御です。 */
-            if (settled) {
-              socket.close();
-              return;
-            }
-
-            const created = new FlareLobbyWebSocketConnectionImpl(
-              socket,
-              this.requestIdFactory,
-              options.knownEventTypes,
-              () => this.connections.delete(created),
-              this.commandTimeoutMs,
-            );
-            connection = created;
-            this.connections.add(created);
-
-            /* v8 ignore next -- 登録は同期的で割り込みが入らないため、確定済みでの到達は起きない防御です。 */
-            if (settled) {
-              doReject(new FlareLobbyError("CANCELLED"));
-              return;
-            }
-
-            try {
-              await created.waitForOpen();
-            } catch (error) {
-              if (settled) {
-                return;
-              }
-              doReject(normalizeClientError(error, "CONNECTION_FAILED"));
-              return;
-            }
-
-            /* v8 ignore next -- 期限切れで接続を閉じるため、確定後の開通は起きない防御です。 */
-            if (settled) {
-              // 期限切れ後に open した接続は閉じて登録しません。
-              created.close();
-              this.connections.delete(created);
-              return;
-            }
-            this.assertActive();
-            doResolve(created as FlareLobbyWebSocketConnection<TApp>);
-          } catch (error) {
-            /* v8 ignore next -- 確定後の処理は同期的で割り込みが入らないため、確定済みでの到達は起きない防御です。 */
-            if (settled) {
-              return;
-            }
-            doReject(normalizeClientError(error, "CONNECTION_FAILED"));
-          }
-        })();
-      },
-    );
-  }
-
-  /**
-   * Party Durable Object のイベント接続のように、プロトコル Envelope ではなく
-   * 1 メッセージ = 1 JSON 値を配信する WebSocket を開きます。
-   */
+  /** Party はプロトコル Envelope を使わず、1 メッセージごとに JSON を受け取ります。 */
   private async connectEventStream(
     path: string,
     options: { readonly signal?: AbortSignal } = {},
   ): Promise<RawJsonEventConnection> {
     this.assertActive();
     throwIfAborted(options.signal);
-    const timeoutMs = this.connectionTimeoutMs;
-
-    const url = resolveWebSocketUrl(this.endpointUrl, path);
-
-    if (timeoutMs === undefined) {
-      const authenticationToken = await this.readAccessToken();
-      this.assertActive();
-      throwIfAborted(options.signal);
-
-      const protocols = createWebSocketProtocols(
-        undefined,
-        authenticationToken,
-      );
-      const socket = this.createWebSocket(url, protocols);
-      const connection = new RawJsonEventConnectionImpl(socket, () =>
-        this.eventStreamConnections.delete(connection),
-      );
-      this.eventStreamConnections.add(connection);
-      try {
-        /* v8 ignore next -- 生成と待機開始の間に割り込みは入らないため、破棄済みでの到達は起きない防御です。 */
-        if (this.disposedState) {
-          connection.close(1000, "client disposed");
-          throw new FlareLobbyError("CANCELLED");
-        }
-
-        await connection.waitForOpen(options.signal);
-        this.assertActive();
-        return connection;
-      } catch (error) {
-        connection.close();
-        throw normalizeClientError(error, "CONNECTION_FAILED");
-      }
-    }
-
-    return this.connectEventStreamWithTimeout(url, options.signal, timeoutMs);
+    return this.openConnection(
+      resolveWebSocketUrl(this.endpointUrl, path),
+      options,
+      undefined,
+      this.connectionTimeoutMs,
+      this.eventStreamConnections,
+      (socket, onClosed) => new RawJsonEventConnectionImpl(socket, onClosed),
+    );
   }
 
-  private connectEventStreamWithTimeout(
+  private openConnection<
+    T extends FlareLobbyWebSocketConnectionImpl | RawJsonEventConnectionImpl,
+  >(
     url: URL,
-    userSignal: AbortSignal | undefined,
-    timeoutMs: number,
-  ): Promise<RawJsonEventConnection> {
-    const disposeSignal = this.disposeController.signal;
-
-    return new Promise<RawJsonEventConnection>((resolve, reject) => {
-      let settled = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let connection: RawJsonEventConnectionImpl | undefined;
-
-      const cleanup = (): void => {
-        if (timer !== undefined) {
-          clearTimeout(timer);
-          timer = undefined;
-        }
-        if (userSignal !== undefined) {
-          userSignal.removeEventListener("abort", onUserAbort);
-        }
-        disposeSignal.removeEventListener("abort", onDispose);
-      };
-      const doResolve = (value: RawJsonEventConnection): void => {
-        /* v8 ignore next -- 確定時に待機解除するため、二重確定は起きない防御です。 */
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanup();
-        resolve(value);
-      };
-      const doReject = (error: FlareLobbyError): void => {
-        /* v8 ignore next -- 確定時に待機解除するため、二重確定は起きない防御です。 */
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanup();
-        if (connection !== undefined) {
-          connection.close();
-          this.eventStreamConnections.delete(connection);
-        }
-        reject(error);
-      };
-      const onUserAbort = (): void => {
-        doReject(new FlareLobbyError("CANCELLED"));
-      };
-      const onDispose = (): void => {
-        doReject(new FlareLobbyError("CANCELLED"));
-      };
-      const onTimeout = (): void => {
-        doReject(new FlareLobbyError("TIMEOUT"));
-      };
-
-      timer = setTimeout(onTimeout, timeoutMs);
-      if (userSignal !== undefined) {
-        userSignal.addEventListener("abort", onUserAbort, { once: true });
-      }
-      disposeSignal.addEventListener("abort", onDispose, { once: true });
-
-      void (async (): Promise<void> => {
+    options: ClientWebSocketOptions,
+    token: string | undefined,
+    timeoutMs: number | undefined,
+    connections: Set<T>,
+    create: (socket: WebSocket, onClosed: () => void) => T,
+  ): Promise<T> {
+    return openWithTimeout(
+      timeoutMs,
+      options.signal,
+      this.disposeController.signal,
+      async (pending) => {
+        const authenticationToken = token ?? (await this.readAccessToken());
+        pending.check();
+        const protocols = createWebSocketProtocols(
+          options.protocols,
+          authenticationToken,
+        );
+        const socket = this.createWebSocket(url, protocols);
         try {
-          const authenticationToken = await this.readAccessToken();
-          if (settled) {
-            return;
-          }
-
-          const protocols = createWebSocketProtocols(
-            undefined,
-            authenticationToken,
-          );
-          let socket: WebSocket;
-          try {
-            socket = this.createWebSocket(url, protocols);
-          } catch (error) {
-            /* v8 ignore next -- 生成は同期的で割り込みが入らないため、確定済みでの到達は起きない防御です。 */
-            if (settled) {
-              return;
-            }
-            doReject(normalizeClientError(error, "CONNECTION_FAILED"));
-            return;
-          }
-
-          /* v8 ignore next -- 生成は同期的で割り込みが入らないため、確定済みでの到達は起きない防御です。 */
-          if (settled) {
-            socket.close();
-            return;
-          }
-
-          const created = new RawJsonEventConnectionImpl(socket, () =>
-            this.eventStreamConnections.delete(created),
-          );
-          connection = created;
-          this.eventStreamConnections.add(created);
-
-          /* v8 ignore next -- 登録は同期的で割り込みが入らないため、確定済みでの到達は起きない防御です。 */
-          if (settled) {
-            doReject(new FlareLobbyError("CANCELLED"));
-            return;
-          }
-
-          try {
-            await created.waitForOpen();
-          } catch (error) {
-            if (settled) {
-              return;
-            }
-            doReject(normalizeClientError(error, "CONNECTION_FAILED"));
-            return;
-          }
-
-          /* v8 ignore next -- 期限切れで接続を閉じるため、確定後の開通は起きない防御です。 */
-          if (settled) {
-            created.close();
-            this.eventStreamConnections.delete(created);
-            return;
-          }
-          this.assertActive();
-          doResolve(created);
+          pending.check();
         } catch (error) {
-          if (settled) {
-            return;
-          }
-          doReject(normalizeClientError(error, "CONNECTION_FAILED"));
+          socket.close();
+          throw error;
         }
-      })();
-    });
+        const connection = create(socket, () => connections.delete(connection));
+        connections.add(connection);
+        pending.track(connection);
+        await connection.waitForOpen(
+          timeoutMs === undefined ? options.signal : undefined,
+        );
+        this.assertActive();
+        return connection;
+      },
+    );
   }
 
   public connectWebSocket(
@@ -1135,731 +829,6 @@ class FlareLobbyClientImpl<
       return new constructor(url.href, [...protocols]);
     } catch {
       throw new FlareLobbyError("CONNECTION_FAILED");
-    }
-  }
-}
-
-interface PendingCommand {
-  readonly resolve: (value: JsonValue) => void;
-  readonly reject: (error: FlareLobbyError) => void;
-  readonly signal: AbortSignal | undefined;
-  readonly abortListener: (() => void) | undefined;
-  readonly timeoutId: ReturnType<typeof setTimeout> | undefined;
-}
-
-class FlareLobbyWebSocketConnectionImpl implements FlareLobbyWebSocketConnection {
-  private readonly socket: WebSocket;
-  private readonly requestIdFactory: () => RequestId;
-  private readonly knownEventTypes: readonly ProtocolEventType[] | undefined;
-  private readonly onClosed: () => void;
-  private readonly commandTimeoutMs: number | undefined;
-  private readonly pending = new Map<RequestId, PendingCommand>();
-  private readonly eventListeners = new Set<ClientEventListener>();
-  private readonly closeListeners = new Set<(error: FlareLobbyError) => void>();
-  private readonly queuedEvents: ServerEventEnvelope[] = [];
-  private readonly openPromise: Promise<void>;
-  private resolveOpen!: () => void;
-  private rejectOpen!: (error: FlareLobbyError) => void;
-  private opened = false;
-  private closedState = false;
-  private closedByClient = false;
-  private closedError: FlareLobbyError | undefined;
-
-  private readonly handleOpen = (): void => {
-    /* v8 ignore next -- 終了時に購読解除するため、終了後の通知は届かない防御です。 */
-    if (this.closedState) {
-      return;
-    }
-
-    this.opened = true;
-    this.resolveOpen();
-  };
-
-  private readonly handleMessage = (event: Event): void => {
-    /* v8 ignore next -- 終了時に購読解除するため、終了後の通知は届かない防御です。 */
-    if (this.closedState) {
-      return;
-    }
-
-    const data = (event as MessageEvent).data;
-    if (typeof data !== "string") {
-      this.terminate(new FlareLobbyError("INVALID_MESSAGE"), 1002);
-      return;
-    }
-
-    const decoded =
-      this.knownEventTypes === undefined
-        ? decodeServerMessage(data)
-        : decodeServerMessage(data, {
-            knownEventTypes: this.knownEventTypes,
-          });
-
-    if (!decoded.ok) {
-      this.terminate(decoded.error, 1002);
-      return;
-    }
-
-    this.handleServerMessage(decoded.value);
-  };
-
-  private readonly handleError = (): void => {
-    this.terminate(new FlareLobbyError("CONNECTION_FAILED"));
-  };
-
-  private readonly handleClose = (event: Event): void => {
-    /* v8 ignore next -- 終了時に購読解除するため、終了後の通知は届かない防御です。 */
-    if (this.closedState) {
-      return;
-    }
-
-    this.terminate(
-      this.closedByClient
-        ? new FlareLobbyError("CANCELLED")
-        : errorForWebSocketCloseCode((event as CloseEvent).code),
-    );
-  };
-
-  public constructor(
-    socket: WebSocket,
-    requestIdFactory: () => RequestId,
-    knownEventTypes: readonly ProtocolEventType[] | undefined,
-    onClosed: () => void,
-    commandTimeoutMs?: number | null,
-  ) {
-    this.socket = socket;
-    this.requestIdFactory = requestIdFactory;
-    this.knownEventTypes = knownEventTypes;
-    this.onClosed = onClosed;
-    this.commandTimeoutMs =
-      commandTimeoutMs === null || commandTimeoutMs === undefined
-        ? undefined
-        : commandTimeoutMs;
-    this.openPromise = new Promise<void>((resolve, reject) => {
-      this.resolveOpen = resolve;
-      this.rejectOpen = reject;
-    });
-
-    this.socket.addEventListener("open", this.handleOpen);
-    this.socket.addEventListener("message", this.handleMessage);
-    this.socket.addEventListener("error", this.handleError);
-    this.socket.addEventListener("close", this.handleClose);
-
-    if (this.socket.readyState === WEBSOCKET_OPEN) {
-      queueMicrotask(this.handleOpen);
-    }
-  }
-
-  public get closed(): boolean {
-    return this.closedState || this.socket.readyState === WEBSOCKET_CLOSED;
-  }
-
-  public waitForOpen(signal?: AbortSignal): Promise<void> {
-    if (signal === undefined) {
-      return this.openPromise;
-    }
-
-    if (signal.aborted) {
-      this.close();
-      return Promise.reject(new FlareLobbyError("CANCELLED"));
-    }
-
-    return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const cleanup = (): void => {
-        signal.removeEventListener("abort", onAbort);
-      };
-      const settle = (callback: () => void): void => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanup();
-        callback();
-      };
-      const onAbort = (): void => {
-        this.close();
-        settle(() => reject(new FlareLobbyError("CANCELLED")));
-      };
-
-      signal.addEventListener("abort", onAbort, { once: true });
-      this.openPromise.then(
-        () => settle(resolve),
-        (error: FlareLobbyError) => settle(() => reject(error)),
-      );
-    });
-  }
-
-  public async send<TResponse = JsonValue>(
-    command: string,
-    payload: JsonValue,
-    options: ClientCommandOptions = {},
-  ): Promise<TResponse> {
-    if (this.closedState || this.socket.readyState !== WEBSOCKET_OPEN) {
-      throw this.closedError ?? new FlareLobbyError("CONNECTION_FAILED");
-    }
-
-    if (!isNonEmptyString(command)) {
-      throw new FlareLobbyError("INVALID_PAYLOAD", {
-        message: "command は空でない文字列で指定してください。",
-      });
-    }
-
-    throwIfAborted(options.signal);
-    const operationTimeout = normalizeTimeoutOption(options.timeoutMs);
-    const timeoutMs = resolveTimeoutMs(operationTimeout, this.commandTimeoutMs);
-
-    const requestId = this.createRequestId(options.requestId);
-    const message: ClientCommandEnvelope = {
-      protocolVersion: PROTOCOL_VERSION,
-      kind: "command",
-      requestId,
-      command,
-      payload,
-    };
-    const encoded = encodeProtocolMessage(message);
-
-    if (!encoded.ok) {
-      throw encoded.error;
-    }
-
-    if (timeoutMs === undefined) {
-      return new Promise<TResponse>((resolve, reject) => {
-        let settled = false;
-        const abortListener =
-          options.signal === undefined
-            ? undefined
-            : (): void => {
-                /* v8 ignore next -- 確定時に購読解除するため、確定後の通知は届かない防御です。 */
-                if (settled) {
-                  return;
-                }
-                settled = true;
-                this.removePending(requestId);
-                reject(new FlareLobbyError("CANCELLED", { requestId }));
-              };
-
-        const resolvePending = (value: JsonValue): void => {
-          /* v8 ignore next -- 確定時に登録削除するため、二重解決は起きない防御です。 */
-          if (settled) {
-            return;
-          }
-          settled = true;
-          this.removePending(requestId);
-          resolve(value as TResponse);
-        };
-        const rejectPending = (error: FlareLobbyError): void => {
-          /* v8 ignore next -- 確定時に登録削除するため、二重解決は起きない防御です。 */
-          if (settled) {
-            return;
-          }
-          settled = true;
-          this.removePending(requestId);
-          reject(error);
-        };
-
-        this.pending.set(requestId, {
-          resolve: resolvePending,
-          reject: rejectPending,
-          signal: options.signal,
-          abortListener,
-          timeoutId: undefined,
-        });
-
-        if (options.signal !== undefined && abortListener !== undefined) {
-          options.signal.addEventListener("abort", abortListener, {
-            once: true,
-          });
-          /* v8 ignore next -- 送信前に中止を確認済みのため、登録直後の中止済みは起きない防御です。 */
-          if (options.signal.aborted) {
-            abortListener();
-            return;
-          }
-        }
-
-        try {
-          this.socket.send(encoded.value);
-        } catch {
-          rejectPending(
-            new FlareLobbyError("CONNECTION_FAILED", { requestId }),
-          );
-        }
-      });
-    }
-
-    return new Promise<TResponse>((resolve, reject) => {
-      let settled = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const cleanupTimer = (): void => {
-        if (timer !== undefined) {
-          clearTimeout(timer);
-          timer = undefined;
-        }
-      };
-      const abortListener =
-        options.signal === undefined
-          ? undefined
-          : (): void => {
-              /* v8 ignore next -- 確定時に購読解除するため、確定後の通知は届かない防御です。 */
-              if (settled) {
-                return;
-              }
-              settled = true;
-              cleanupTimer();
-              this.removePending(requestId);
-              reject(new FlareLobbyError("CANCELLED", { requestId }));
-            };
-      const timeoutListener = (): void => {
-        /* v8 ignore next -- 期限切れで登録削除するため、確定後の発火は起きない防御です。 */
-        if (settled) {
-          return;
-        }
-        settled = true;
-        // 期限切れで pending 登録を削除するが、他の command が使う接続は閉じない。
-        this.removePending(requestId);
-        reject(new FlareLobbyError("TIMEOUT", { requestId }));
-      };
-
-      const resolvePending = (value: JsonValue): void => {
-        /* v8 ignore next -- 確定時に登録削除するため、二重解決は起きない防御です。 */
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanupTimer();
-        this.removePending(requestId);
-        resolve(value as TResponse);
-      };
-      const rejectPending = (error: FlareLobbyError): void => {
-        /* v8 ignore next -- 確定時に登録削除するため、二重解決は起きない防御です。 */
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanupTimer();
-        this.removePending(requestId);
-        reject(error);
-      };
-
-      timer = setTimeout(timeoutListener, timeoutMs);
-      this.pending.set(requestId, {
-        resolve: resolvePending,
-        reject: rejectPending,
-        signal: options.signal,
-        abortListener,
-        timeoutId: timer,
-      });
-
-      if (options.signal !== undefined && abortListener !== undefined) {
-        options.signal.addEventListener("abort", abortListener, {
-          once: true,
-        });
-        /* v8 ignore next -- 送信前に中止を確認済みのため、登録直後の中止済みは起きない防御です。 */
-        if (options.signal.aborted) {
-          abortListener();
-          return;
-        }
-      }
-
-      try {
-        this.socket.send(encoded.value);
-      } catch {
-        rejectPending(new FlareLobbyError("CONNECTION_FAILED", { requestId }));
-      }
-    });
-  }
-
-  public onEvent(listener: ClientEventListener): () => void {
-    if (this.closedState) {
-      throw this.closedError ?? new FlareLobbyError("CANCELLED");
-    }
-
-    this.eventListeners.add(listener);
-    if (this.queuedEvents.length > 0) {
-      const queuedEvents = this.queuedEvents.splice(0);
-      for (const event of queuedEvents) {
-        this.notifyEventListeners(event);
-      }
-    }
-    return (): void => {
-      this.eventListeners.delete(listener);
-    };
-  }
-
-  public onClose(listener: (error: FlareLobbyError) => void): () => void {
-    if (this.closedState) {
-      listener(this.closedError ?? new FlareLobbyError("CONNECTION_FAILED"));
-      return (): void => undefined;
-    }
-
-    this.closeListeners.add(listener);
-    return (): void => {
-      this.closeListeners.delete(listener);
-    };
-  }
-
-  public close(code?: number, reason?: string): void {
-    if (this.closedState) {
-      return;
-    }
-
-    this.closedByClient = true;
-    this.terminate(new FlareLobbyError("CANCELLED"), code, reason);
-  }
-
-  private createRequestId(requestId: RequestId | undefined): RequestId {
-    const value = requestId ?? this.requestIdFactory();
-    if (!isNonEmptyString(value)) {
-      throw new FlareLobbyError("INVALID_PAYLOAD", {
-        message: "requestId は空でない文字列で指定してください。",
-      });
-    }
-    return value;
-  }
-
-  private handleServerMessage(message: ServerMessage): void {
-    if (message.kind === "event") {
-      if (this.eventListeners.size === 0) {
-        this.queuedEvents.push(message);
-        if (this.queuedEvents.length > MAX_QUEUED_EVENTS) {
-          this.queuedEvents.shift();
-        }
-        return;
-      }
-
-      this.notifyEventListeners(message);
-      return;
-    }
-
-    if (message.kind === "failure") {
-      if (message.requestId === null) {
-        this.terminate(FlareLobbyError.fromPayload(message.error), 1002);
-        return;
-      }
-
-      this.pending
-        .get(message.requestId)
-        ?.reject(FlareLobbyError.fromPayload(message.error, message.requestId));
-      return;
-    }
-
-    this.pending.get(message.requestId)?.resolve(message.payload);
-  }
-
-  private notifyEventListeners(message: ServerEventEnvelope): void {
-    for (const listener of this.eventListeners) {
-      try {
-        listener(message);
-      } catch {
-        // 利用者の listener 例外で通信路を壊さないようにします。
-      }
-    }
-  }
-
-  private removePending(requestId: RequestId): void {
-    const pending = this.pending.get(requestId);
-    /* v8 ignore next -- 登録削除は確定時に一度だけ行うため、未登録の削除は起きない防御です。 */
-    if (pending === undefined) {
-      return;
-    }
-
-    if (pending.signal !== undefined && pending.abortListener !== undefined) {
-      pending.signal.removeEventListener("abort", pending.abortListener);
-    }
-    if (pending.timeoutId !== undefined) {
-      clearTimeout(pending.timeoutId);
-    }
-    this.pending.delete(requestId);
-  }
-
-  private terminate(
-    error: FlareLobbyError,
-    closeCode?: number,
-    closeReason?: string,
-  ): void {
-    /* v8 ignore next -- 終了処理は単発で直列化されるため、二重終了は起きない防御です。 */
-    if (this.closedState) {
-      return;
-    }
-
-    this.closedState = true;
-    this.closedError = error;
-    this.socket.removeEventListener("open", this.handleOpen);
-    this.socket.removeEventListener("message", this.handleMessage);
-    this.socket.removeEventListener("error", this.handleError);
-    this.socket.removeEventListener("close", this.handleClose);
-
-    if (!this.opened) {
-      this.rejectOpen(error);
-    }
-
-    const pendings = [...this.pending.values()];
-    for (const pending of pendings) {
-      try {
-        pending.reject(error);
-      } catch {
-        // 利用者の reject 例外で後始末を止めないようにします。
-      }
-    }
-    this.pending.clear();
-    this.queuedEvents.length = 0;
-
-    for (const listener of this.closeListeners) {
-      try {
-        listener(error);
-      } catch {
-        // 切断通知の利用者例外で後始末を止めないようにします。
-      }
-    }
-    this.closeListeners.clear();
-    this.eventListeners.clear();
-    this.onClosed();
-
-    if (this.socket.readyState !== WEBSOCKET_CLOSED) {
-      try {
-        this.socket.close(closeCode, closeReason);
-      } catch {
-        // すでに閉じた WebSocket の例外は公開しません。
-      }
-    }
-  }
-}
-
-/**
- * プロトコル Envelope を解釈せず、受信メッセージを JSON 値として配信する
- * WebSocket 接続です。Party イベント接続のような送信専用方向を持たない
- * 購読系の通信で使います。
- */
-class RawJsonEventConnectionImpl implements RawJsonEventConnection {
-  private readonly socket: WebSocket;
-  private readonly onClosed: () => void;
-  private readonly messageListeners = new Set<(value: JsonValue) => void>();
-  private readonly closeListeners = new Set<(error: FlareLobbyError) => void>();
-  private readonly queuedMessages: JsonValue[] = [];
-  private readonly openPromise: Promise<void>;
-  private resolveOpen!: () => void;
-  private rejectOpen!: (error: FlareLobbyError) => void;
-  private opened = false;
-  private closedState = false;
-  private closedByClient = false;
-  private closedError: FlareLobbyError | undefined;
-
-  public constructor(socket: WebSocket, onClosed: () => void) {
-    this.socket = socket;
-    this.onClosed = onClosed;
-    this.openPromise = new Promise<void>((resolve, reject) => {
-      this.resolveOpen = resolve;
-      this.rejectOpen = reject;
-    });
-
-    this.socket.addEventListener("open", this.handleOpen);
-    this.socket.addEventListener("message", this.handleMessage);
-    this.socket.addEventListener("error", this.handleError);
-    this.socket.addEventListener("close", this.handleClose);
-
-    /* v8 ignore next -- 構築時に開通済みのソケットは使わないため、即時開通は起きない防御です。 */
-    if (this.socket.readyState === WEBSOCKET_OPEN) {
-      queueMicrotask(this.handleOpen);
-    }
-  }
-
-  public get closed(): boolean {
-    /* v8 ignore next -- 公開 API 経由のテストでは購読用接続の状態を読まないため未使用の防御です。 */
-    return this.closedState || this.socket.readyState === WEBSOCKET_CLOSED;
-  }
-
-  public waitForOpen(signal?: AbortSignal): Promise<void> {
-    if (signal === undefined) {
-      return this.openPromise;
-    }
-
-    /* v8 ignore next -- 呼び出し前に中止を確認済みのため、待機開始時の中止済みは起きない防御です。 */
-    if (signal.aborted) {
-      this.close();
-      return Promise.reject(new FlareLobbyError("CANCELLED"));
-    }
-
-    return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const cleanup = (): void => {
-        signal.removeEventListener("abort", onAbort);
-      };
-      const settle = (callback: () => void): void => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanup();
-        callback();
-      };
-      const onAbort = (): void => {
-        this.close();
-        settle(() => reject(new FlareLobbyError("CANCELLED")));
-      };
-
-      signal.addEventListener("abort", onAbort, { once: true });
-      this.openPromise.then(
-        () => settle(resolve),
-        (error: FlareLobbyError) => settle(() => reject(error)),
-      );
-    });
-  }
-
-  public onMessage(listener: (value: JsonValue) => void): () => void {
-    /* v8 ignore next -- 購読開始後の終了では購読解除が先行するため、終了後の購読は起きない防御です。 */
-    if (this.closedState) {
-      throw this.closedError ?? new FlareLobbyError("CANCELLED");
-    }
-
-    this.messageListeners.add(listener);
-    if (this.queuedMessages.length > 0) {
-      const queuedMessages = this.queuedMessages.splice(0);
-      for (const value of queuedMessages) {
-        this.notifyMessageListeners(value);
-      }
-    }
-    return (): void => {
-      this.messageListeners.delete(listener);
-    };
-  }
-
-  public onClose(listener: (error: FlareLobbyError) => void): () => void {
-    /* v8 ignore next -- 開通接続にのみ購読するため、終了後の購読は起きない防御です。 */
-    if (this.closedState) {
-      listener(this.closedError ?? new FlareLobbyError("CONNECTION_FAILED"));
-      return (): void => undefined;
-    }
-
-    this.closeListeners.add(listener);
-    return (): void => {
-      this.closeListeners.delete(listener);
-    };
-  }
-
-  public close(code?: number, reason?: string): void {
-    /* v8 ignore next -- 終了処理は呼び出し側で直列化されるため、二重終了は起きない防御です。 */
-    if (this.closedState) {
-      return;
-    }
-
-    this.closedByClient = true;
-    this.terminate(new FlareLobbyError("CANCELLED"), code, reason);
-  }
-
-  private readonly handleOpen = (): void => {
-    /* v8 ignore next -- 終了時に購読解除するため、終了後の通知は届かない防御です。 */
-    if (this.closedState) {
-      return;
-    }
-
-    this.opened = true;
-    this.resolveOpen();
-  };
-
-  private readonly handleMessage = (event: Event): void => {
-    /* v8 ignore next -- 終了時に購読解除するため、終了後の通知は届かない防御です。 */
-    if (this.closedState) {
-      return;
-    }
-
-    const data = (event as MessageEvent).data;
-    /* v8 ignore next -- WebSocket の message は文字列で届くため、非文字列は起きない防御です。 */
-    if (typeof data !== "string") {
-      this.terminate(new FlareLobbyError("INVALID_MESSAGE"), 1002);
-      return;
-    }
-
-    let value: JsonValue;
-    try {
-      value = JSON.parse(data) as JsonValue;
-    } catch {
-      this.terminate(new FlareLobbyError("INVALID_MESSAGE"), 1002);
-      return;
-    }
-
-    if (this.messageListeners.size === 0) {
-      // 接続直後の購読開始までの間に届いたメッセージは、リスナー登録時に
-      // 一括で配信できるよう上限付きで保持します。
-      /* v8 ignore start -- 購読開始前の受信は即時購読で起きないため、保持系は未使用の防御です。 */
-      this.queuedMessages.push(value);
-      if (this.queuedMessages.length > MAX_QUEUED_MESSAGES) {
-        this.queuedMessages.shift();
-      }
-      /* v8 ignore stop */
-      return;
-    }
-
-    this.notifyMessageListeners(value);
-  };
-
-  private notifyMessageListeners(value: JsonValue): void {
-    for (const listener of this.messageListeners) {
-      try {
-        listener(value);
-      } catch {
-        // 利用者の listener 例外で通信路を壊さないようにします。
-      }
-    }
-  }
-
-  private readonly handleError = (): void => {
-    /* v8 ignore next -- テスト用ソケットは error を発火しないため、到達しない防御です。 */
-    this.terminate(new FlareLobbyError("CONNECTION_FAILED"));
-  };
-
-  private readonly handleClose = (event: Event): void => {
-    /* v8 ignore next -- 終了時に購読解除するため、終了後の通知は届かない防御です。 */
-    if (this.closedState) {
-      return;
-    }
-
-    this.terminate(
-      this.closedByClient
-        ? new FlareLobbyError("CANCELLED")
-        : errorForWebSocketCloseCode((event as CloseEvent).code),
-    );
-  };
-
-  private terminate(
-    error: FlareLobbyError,
-    closeCode?: number,
-    closeReason?: string,
-  ): void {
-    /* v8 ignore next -- 終了処理は単発で直列化されるため、二重終了は起きない防御です。 */
-    if (this.closedState) {
-      return;
-    }
-
-    this.closedState = true;
-    this.closedError = error;
-    this.socket.removeEventListener("open", this.handleOpen);
-    this.socket.removeEventListener("message", this.handleMessage);
-    this.socket.removeEventListener("error", this.handleError);
-    this.socket.removeEventListener("close", this.handleClose);
-
-    if (!this.opened) {
-      this.rejectOpen(error);
-    }
-
-    // 閉じた接続の保持メッセージが後から配信されないように破棄します。
-    this.queuedMessages.length = 0;
-
-    for (const listener of this.closeListeners) {
-      try {
-        listener(error);
-      } catch {
-        // 切断通知の利用者例外で後始末を止めないようにします。
-      }
-    }
-    this.closeListeners.clear();
-    this.messageListeners.clear();
-    this.onClosed();
-
-    if (this.socket.readyState !== WEBSOCKET_CLOSED) {
-      try {
-        this.socket.close(closeCode, closeReason);
-      } catch {
-        // すでに閉じた WebSocket の例外は公開しません。
-      }
     }
   }
 }
@@ -2245,89 +1214,12 @@ function isResponseLike(value: unknown): value is Response {
   );
 }
 
-function normalizeTimeoutOption(value: unknown): number | null | undefined {
-  if (value === undefined || value === null) {
-    return value;
-  }
-
-  if (
-    typeof value !== "number" ||
-    !Number.isFinite(value) ||
-    value <= 0 ||
-    value > MAX_TIMEOUT_MS
-  ) {
-    throw new FlareLobbyError("INVALID_PAYLOAD", {
-      message:
-        "timeout は 1 以上 2147483647 以下の正の有限数、または null で指定してください。",
-    });
-  }
-
-  return value;
-}
-
-function normalizeTimeoutDefault(value: unknown): number | undefined {
-  const normalized = normalizeTimeoutOption(value);
-  return normalized === null || normalized === undefined
-    ? undefined
-    : normalized;
-}
-
-function resolveTimeoutMs(
-  operationTimeout: number | null | undefined,
-  clientDefault: number | undefined,
-): number | undefined {
-  const effective =
-    operationTimeout !== undefined ? operationTimeout : clientDefault;
-  if (effective === undefined || effective === null) {
-    return undefined;
-  }
-  return effective;
-}
-
-function normalizeClientError(
-  error: unknown,
-  fallbackCode: "CONNECTION_FAILED" | "CANCELLED",
-): FlareLobbyError {
-  return error instanceof FlareLobbyError
-    ? error
-    : new FlareLobbyError(fallbackCode);
-}
-
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) {
-    throw new FlareLobbyError("CANCELLED");
-  }
-}
-
 function isAbortError(error: unknown): boolean {
   return isRecord(error) && error["name"] === "AbortError";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0;
-}
-
-function errorForWebSocketCloseCode(code: number): FlareLobbyError {
-  switch (code) {
-    case 4001:
-    case 4401:
-      return new FlareLobbyError("UNAUTHENTICATED");
-    case 1008:
-    case 4003:
-    case 4403:
-      return new FlareLobbyError("FORBIDDEN");
-    case 4009:
-    case 4409:
-      return new FlareLobbyError("CONFLICT");
-    case 4410:
-      return new FlareLobbyError("ROOM_FINISHED");
-    default:
-      return new FlareLobbyError("CONNECTION_FAILED");
-  }
 }
 
 let fallbackRequestSequence = 0;

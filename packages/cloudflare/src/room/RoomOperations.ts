@@ -1,19 +1,30 @@
+import type { RoomPersistence } from "./RoomPersistence.js";
 import { FlareLobbyError } from "@flarelobby/core";
+import type { RoomSnapshot } from "@flarelobby/core";
 import type {
-  RoomRow,
-  ParticipantRow,
-  RoomOperationResult,
+  RoomParticipantOperationOptions,
   RoomSetReadyOptions,
   RoomSelectTeamOptions,
+  RoomHostOperationOptions,
   RoomUpdateSettingsOptions,
   RoomTransferHostOptions,
   RoomKickOptions,
   RoomStartMatchOptions,
   RoomCloseOptions,
-  RoomParticipantOperationOptions,
-  RoomHostOperationOptions,
-} from "../room.js";
-import type { RoomSnapshot } from "@flarelobby/core";
+  RoomOperationResult,
+  RoomRow,
+  ParticipantRow,
+} from "./RoomTypes.js";
+import {
+  ROOM_RETENTION_OPERATION_ID,
+  ROOM_SET_READY_COMMAND,
+  ROOM_SELECT_TEAM_COMMAND,
+  ROOM_UPDATE_SETTINGS_COMMAND,
+  ROOM_TRANSFER_HOST_COMMAND,
+  ROOM_KICK_COMMAND,
+  ROOM_START_MATCH_COMMAND,
+  ROOM_CLOSE_COMMAND,
+} from "./RoomConstants.js";
 import {
   normalizeSetReadyOptions,
   normalizeSelectTeamOptions,
@@ -23,38 +34,35 @@ import {
   normalizeStartMatchOptions,
   normalizeCloseOptions,
   normalizeOperationRequest,
-  parseJsonObject,
   serializeJsonObject,
-  assertWaitingRoom,
-} from "../room.js";
+  parseJsonObject,
+} from "./RoomInput.js";
 import {
-  ROOM_SET_READY_COMMAND,
-  ROOM_SELECT_TEAM_COMMAND,
-  ROOM_UPDATE_SETTINGS_COMMAND,
-  ROOM_TRANSFER_HOST_COMMAND,
-  ROOM_KICK_COMMAND,
-  ROOM_START_MATCH_COMMAND,
-  ROOM_CLOSE_COMMAND,
-  ROOM_RETENTION_OPERATION_ID,
-} from "../room.js";
+  assertActiveRoom,
+  assertPlayerRole,
+  assertWaitingRoom,
+} from "./RoomAuth.js";
 
 /**
  * Room 操作の依存インターフェース。
  * Durable Object から必要な機能を抽象化し、テスタビリティを確保。
  */
 export interface RoomOperationsDependencies {
-  /** Room 行を読み取る */
-  readRoomRow(): RoomRow | undefined;
-  /** 参加者行を読み取る */
-  readParticipantById(participantId: string): ParticipantRow | undefined;
-  /** プレイヤーID で参加者行を読み取る */
-  readParticipantByPlayerId(playerId: string): ParticipantRow | undefined;
-  /** プレイヤー数を読み取る */
-  readPlayerCounts(): { readonly total: number; readonly ready: number };
-  /** スナップショットを読み取る */
-  readSnapshot(): RoomSnapshot | null;
-  /** 必須スナップショットを読み取る */
-  readRequiredSnapshot(): RoomSnapshot;
+  readonly persistence: Pick<
+    RoomPersistence,
+    | "restoreOperationResult"
+    | "incrementRevision"
+    | "readRequiredSnapshot"
+    | "storeOperationResult"
+    | "teamExists"
+    | "readParticipantById"
+    | "setHost"
+    | "readParticipantByPlayerId"
+    | "invalidateResumeSessions"
+    | "cancelDisconnectOperation"
+    | "readPlayerCounts"
+    | "synchronizeAlarm"
+  >;
   /** 参加者認証 */
   authenticateParticipant(options: RoomParticipantOperationOptions): Promise<{
     readonly principal: import("@flarelobby/core").Principal;
@@ -68,38 +76,11 @@ export interface RoomOperationsDependencies {
     readonly participant: ParticipantRow;
   }>;
   /** SQL 実行 */
-  exec(sql: string, ...args: unknown[]): void;
-  /** リビジョンを増加 */
-  incrementRevision(revision: number): void;
-  /** チーム存在確認 */
-  teamExists(teamId: string): boolean;
-  /** ホスト設定 */
-  setHost(participant: ParticipantRow): void;
-  /** 再開セッション無効化 */
-  invalidateResumeSessions(participantId: string): void;
-  /** 切断操作キャンセル */
-  cancelDisconnectOperation(participantId: string): void;
-  /** Alarm 同期 */
-  synchronizeAlarm(): Promise<void>;
+  exec(sql: string, ...args: SqlStorageValue[]): void;
   /** スナップショットをブロードキャスト */
   broadcastRoomSnapshot(snapshot: RoomSnapshot): void;
-  /** 処理済みコマンド復元 */
-  restoreOperationResult(
-    request: import("../room.js").NormalizedOperationRequest,
-    command: string,
-  ): RoomSnapshot | null;
-  /** 操作結果を保存 */
-  storeOperationResult(
-    request: import("../room.js").NormalizedOperationRequest,
-    command: string,
-    result: RoomSnapshot,
-  ): Promise<RoomSnapshot>;
   /** カスタムルームインデックス同期をキューイング */
   enqueueCustomRoomIndexSync(): Promise<void>;
-  /** 最小プレイヤー数を取得 */
-  getMinimumPlayers(): number;
-  /** 全プレイヤー準備完了要求を取得 */
-  getRequireAllPlayersReady(): number;
 }
 
 /**
@@ -120,7 +101,7 @@ export class RoomOperations {
       normalized.requestPayload,
       { participantId: normalized.participantId, ready: normalized.ready },
     );
-    const existing = this.deps.restoreOperationResult(
+    const existing = this.deps.persistence.restoreOperationResult(
       request,
       ROOM_SET_READY_COMMAND,
     );
@@ -131,9 +112,7 @@ export class RoomOperations {
 
     assertWaitingRoom(actor.room);
 
-    if (actor.participant.kind !== "player") {
-      throw new FlareLobbyError("FORBIDDEN");
-    }
+    assertPlayerRole(actor.participant.kind);
 
     this.deps.exec(
       `UPDATE flarelobby_room_participants
@@ -142,12 +121,12 @@ export class RoomOperations {
       normalized.ready ? 1 : 0,
       actor.participant.participantId,
     );
-    this.deps.incrementRevision(actor.room.revision);
+    this.deps.persistence.incrementRevision(actor.room.revision);
 
-    const snapshot = this.deps.readRequiredSnapshot();
+    const snapshot = this.deps.persistence.readRequiredSnapshot();
     this.deps.broadcastRoomSnapshot(snapshot);
 
-    return this.deps.storeOperationResult(
+    return this.deps.persistence.storeOperationResult(
       request,
       ROOM_SET_READY_COMMAND,
       snapshot,
@@ -165,7 +144,7 @@ export class RoomOperations {
       normalized.requestPayload,
       { participantId: normalized.participantId, teamId: normalized.teamId },
     );
-    const existing = this.deps.restoreOperationResult(
+    const existing = this.deps.persistence.restoreOperationResult(
       request,
       ROOM_SELECT_TEAM_COMMAND,
     );
@@ -176,13 +155,11 @@ export class RoomOperations {
 
     assertWaitingRoom(actor.room);
 
-    if (actor.participant.kind !== "player") {
-      throw new FlareLobbyError("FORBIDDEN");
-    }
+    assertPlayerRole(actor.participant.kind);
 
     if (
       normalized.teamId !== null &&
-      !this.deps.teamExists(normalized.teamId)
+      !this.deps.persistence.teamExists(normalized.teamId)
     ) {
       throw new FlareLobbyError("CONFLICT", {
         message: "指定されたチームはこの Room で選択できません。",
@@ -196,12 +173,12 @@ export class RoomOperations {
       normalized.teamId,
       actor.participant.participantId,
     );
-    this.deps.incrementRevision(actor.room.revision);
+    this.deps.persistence.incrementRevision(actor.room.revision);
 
-    const snapshot = this.deps.readRequiredSnapshot();
+    const snapshot = this.deps.persistence.readRequiredSnapshot();
     this.deps.broadcastRoomSnapshot(snapshot);
 
-    return this.deps.storeOperationResult(
+    return this.deps.persistence.storeOperationResult(
       request,
       ROOM_SELECT_TEAM_COMMAND,
       snapshot,
@@ -222,7 +199,7 @@ export class RoomOperations {
         settings: normalized.settings,
       },
     );
-    const existing = this.deps.restoreOperationResult(
+    const existing = this.deps.persistence.restoreOperationResult(
       request,
       ROOM_UPDATE_SETTINGS_COMMAND,
     );
@@ -246,9 +223,9 @@ export class RoomOperations {
       actor.room.revision + 1,
     );
 
-    const snapshot = this.deps.readRequiredSnapshot();
+    const snapshot = this.deps.persistence.readRequiredSnapshot();
     this.deps.broadcastRoomSnapshot(snapshot);
-    const result = await this.deps.storeOperationResult(
+    const result = await this.deps.persistence.storeOperationResult(
       request,
       ROOM_UPDATE_SETTINGS_COMMAND,
       snapshot,
@@ -271,7 +248,7 @@ export class RoomOperations {
         targetParticipantId: normalized.targetParticipantId,
       },
     );
-    const existing = this.deps.restoreOperationResult(
+    const existing = this.deps.persistence.restoreOperationResult(
       request,
       ROOM_TRANSFER_HOST_COMMAND,
     );
@@ -281,7 +258,7 @@ export class RoomOperations {
     }
 
     assertWaitingRoom(actor.room);
-    const target = this.deps.readParticipantById(
+    const target = this.deps.persistence.readParticipantById(
       normalized.targetParticipantId,
     );
 
@@ -297,13 +274,13 @@ export class RoomOperations {
       });
     }
 
-    this.deps.setHost(target);
-    this.deps.incrementRevision(actor.room.revision);
+    this.deps.persistence.setHost(target);
+    this.deps.persistence.incrementRevision(actor.room.revision);
 
-    const snapshot = this.deps.readRequiredSnapshot();
+    const snapshot = this.deps.persistence.readRequiredSnapshot();
     this.deps.broadcastRoomSnapshot(snapshot);
 
-    return this.deps.storeOperationResult(
+    return this.deps.persistence.storeOperationResult(
       request,
       ROOM_TRANSFER_HOST_COMMAND,
       snapshot,
@@ -328,7 +305,7 @@ export class RoomOperations {
         ...(normalized.reason === null ? {} : { reason: normalized.reason }),
       },
     );
-    const existing = this.deps.restoreOperationResult(
+    const existing = this.deps.persistence.restoreOperationResult(
       request,
       ROOM_KICK_COMMAND,
     );
@@ -340,8 +317,12 @@ export class RoomOperations {
     assertWaitingRoom(actor.room);
     const target =
       normalized.targetParticipantId === null
-        ? this.deps.readParticipantByPlayerId(normalized.targetPlayerId!)
-        : this.deps.readParticipantById(normalized.targetParticipantId);
+        ? this.deps.persistence.readParticipantByPlayerId(
+            normalized.targetPlayerId!,
+          )
+        : this.deps.persistence.readParticipantById(
+            normalized.targetParticipantId,
+          );
 
     if (target === undefined) {
       throw new FlareLobbyError("CONFLICT", {
@@ -359,13 +340,13 @@ export class RoomOperations {
       "DELETE FROM flarelobby_room_participants WHERE participant_id = ?",
       target.participantId,
     );
-    this.deps.invalidateResumeSessions(target.participantId);
-    this.deps.cancelDisconnectOperation(target.participantId);
-    this.deps.incrementRevision(actor.room.revision);
+    this.deps.persistence.invalidateResumeSessions(target.participantId);
+    this.deps.persistence.cancelDisconnectOperation(target.participantId);
+    this.deps.persistence.incrementRevision(actor.room.revision);
 
-    const snapshot = this.deps.readRequiredSnapshot();
+    const snapshot = this.deps.persistence.readRequiredSnapshot();
     this.deps.broadcastRoomSnapshot(snapshot);
-    const result = await this.deps.storeOperationResult(
+    const result = await this.deps.persistence.storeOperationResult(
       request,
       ROOM_KICK_COMMAND,
       snapshot,
@@ -385,7 +366,7 @@ export class RoomOperations {
       normalized.requestPayload,
       { participantId: normalized.participantId, at: normalized.at },
     );
-    const existing = this.deps.restoreOperationResult(
+    const existing = this.deps.persistence.restoreOperationResult(
       request,
       ROOM_START_MATCH_COMMAND,
     );
@@ -395,16 +376,16 @@ export class RoomOperations {
     }
 
     assertWaitingRoom(actor.room);
-    const playerCounts = this.deps.readPlayerCounts();
+    const playerCounts = this.deps.persistence.readPlayerCounts();
 
-    if (playerCounts.total < this.deps.getMinimumPlayers()) {
+    if (playerCounts.total < actor.room.minimumPlayers) {
       throw new FlareLobbyError("CONFLICT", {
-        message: `開始には ${this.deps.getMinimumPlayers()} 人以上のプレイヤーが必要です。`,
+        message: `開始には ${actor.room.minimumPlayers} 人以上のプレイヤーが必要です。`,
       });
     }
 
     if (
-      this.deps.getRequireAllPlayersReady() === 1 &&
+      actor.room.requireAllPlayersReady === 1 &&
       playerCounts.ready !== playerCounts.total
     ) {
       throw new FlareLobbyError("CONFLICT", {
@@ -425,7 +406,7 @@ export class RoomOperations {
       startedAt,
       preparationRevision,
     );
-    const preparingSnapshot = this.deps.readRequiredSnapshot();
+    const preparingSnapshot = this.deps.persistence.readRequiredSnapshot();
     this.deps.broadcastRoomSnapshot(preparingSnapshot);
     this.deps.exec(
       `UPDATE flarelobby_rooms
@@ -435,9 +416,9 @@ export class RoomOperations {
       preparationRevision + 1,
     );
 
-    const snapshot = this.deps.readRequiredSnapshot();
+    const snapshot = this.deps.persistence.readRequiredSnapshot();
     this.deps.broadcastRoomSnapshot(snapshot);
-    const result = await this.deps.storeOperationResult(
+    const result = await this.deps.persistence.storeOperationResult(
       request,
       ROOM_START_MATCH_COMMAND,
       snapshot,
@@ -449,13 +430,13 @@ export class RoomOperations {
   /** ホストが Room を終了済みにします。 */
   public async close(options: RoomCloseOptions): Promise<RoomOperationResult> {
     const normalized = normalizeCloseOptions(options);
-    await this.deps.authenticateHost(normalized);
+    const actor = await this.deps.authenticateHost(normalized);
     const request = normalizeOperationRequest(
       normalized.requestId,
       normalized.requestPayload,
       { participantId: normalized.participantId, at: normalized.at },
     );
-    const existing = this.deps.restoreOperationResult(
+    const existing = this.deps.persistence.restoreOperationResult(
       request,
       ROOM_CLOSE_COMMAND,
     );
@@ -464,14 +445,9 @@ export class RoomOperations {
       return existing;
     }
 
-    // RoomOperations では active チェックのみ（RoomAuth で実装）
-    const room = this.deps.readRoomRow();
-    if (room === undefined || room.state === "finished") {
-      throw new FlareLobbyError("ROOM_FINISHED");
-    }
-
+    assertActiveRoom(actor.room);
     const finishedAt = Date.parse(normalized.at);
-    const retentionDueAt = finishedAt + room.finishedRoomRetentionMs;
+    const retentionDueAt = finishedAt + actor.room.finishedRoomRetentionMs;
 
     if (!Number.isSafeInteger(retentionDueAt)) {
       throw new FlareLobbyError("INVALID_PAYLOAD", {
@@ -484,7 +460,7 @@ export class RoomOperations {
        SET state = 'finished', state_started_at = ?, revision = ?
        WHERE singleton_id = 1`,
       normalized.at,
-      room.revision + 1,
+      actor.room.revision + 1,
     );
     this.deps.exec(
       `INSERT INTO flarelobby_room_scheduled_operations (
@@ -501,73 +477,15 @@ export class RoomOperations {
       retentionDueAt,
     );
 
-    const snapshot = this.deps.readRequiredSnapshot();
+    const snapshot = this.deps.persistence.readRequiredSnapshot();
     this.deps.broadcastRoomSnapshot(snapshot);
-    const result = await this.deps.storeOperationResult(
+    const result = await this.deps.persistence.storeOperationResult(
       request,
       ROOM_CLOSE_COMMAND,
       snapshot,
     );
     await this.deps.enqueueCustomRoomIndexSync();
-    await this.deps.synchronizeAlarm();
+    await this.deps.persistence.synchronizeAlarm();
     return result;
   }
 }
-
-export async function setReady(
-  deps: RoomOperationsDependencies,
-  options: import("../room.js").RoomSetReadyOptions,
-): Promise<import("../room.js").RoomOperationResult> {
-  const handler = new RoomOperations(deps);
-  return handler.setReady(options);
-}
-
-export async function selectTeam(
-  deps: RoomOperationsDependencies,
-  options: import("../room.js").RoomSelectTeamOptions,
-): Promise<import("../room.js").RoomOperationResult> {
-  const handler = new RoomOperations(deps);
-  return handler.selectTeam(options);
-}
-
-export async function updateSettings(
-  deps: RoomOperationsDependencies,
-  options: import("../room.js").RoomUpdateSettingsOptions,
-): Promise<import("../room.js").RoomOperationResult> {
-  const handler = new RoomOperations(deps);
-  return handler.updateSettings(options);
-}
-
-export async function transferHost(
-  deps: RoomOperationsDependencies,
-  options: import("../room.js").RoomTransferHostOptions,
-): Promise<import("../room.js").RoomOperationResult> {
-  const handler = new RoomOperations(deps);
-  return handler.transferHost(options);
-}
-
-export async function kick(
-  deps: RoomOperationsDependencies,
-  options: import("../room.js").RoomKickOptions,
-): Promise<import("../room.js").RoomOperationResult> {
-  const handler = new RoomOperations(deps);
-  return handler.kick(options);
-}
-
-export async function startMatch(
-  deps: RoomOperationsDependencies,
-  options: import("../room.js").RoomStartMatchOptions,
-): Promise<import("../room.js").RoomOperationResult> {
-  const handler = new RoomOperations(deps);
-  return handler.startMatch(options);
-}
-
-export async function close(
-  deps: RoomOperationsDependencies,
-  options: import("../room.js").RoomCloseOptions,
-): Promise<import("../room.js").RoomOperationResult> {
-  const handler = new RoomOperations(deps);
-  return handler.close(options);
-}
-
-// 型参照用

@@ -11,7 +11,6 @@ import {
   assertWaitingRoom,
   authenticateHost,
   authenticateParticipant,
-  readRequiredSnapshot,
   resolveGatewayPrincipal,
 } from "../src/room/RoomAuth.js";
 
@@ -246,6 +245,10 @@ describe("RoomAuth モジュール", () => {
 
     expect(() => assertWaitingRoom(roomRow())).not.toThrow();
     expectSyncErrorCode(
+      () => assertWaitingRoom(roomRow({ state: "finished" })),
+      "ROOM_FINISHED",
+    );
+    expectSyncErrorCode(
       () => assertWaitingRoom(roomRow({ state: "in_progress" })),
       "CONFLICT",
     );
@@ -254,14 +257,7 @@ describe("RoomAuth モジュール", () => {
     expectSyncErrorCode(() => assertInitializedRoom(undefined), "CONFLICT");
   });
 
-  it("スナップショット必須読み取りと役割検証を行う", () => {
-    const snapshot = { revision: 1 };
-    expect(readRequiredSnapshot(() => snapshot as never)).toBe(snapshot);
-    expectSyncErrorCode(
-      () => readRequiredSnapshot(() => null),
-      "CONNECTION_FAILED",
-    );
-
+  it("プレイヤー専用操作では観戦者を拒否する", () => {
     expect(() => assertPlayerRole("player")).not.toThrow();
     expectSyncErrorCode(() => assertPlayerRole("spectator"), "FORBIDDEN");
   });

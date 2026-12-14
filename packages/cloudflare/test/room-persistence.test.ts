@@ -1,12 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type {
-  ParticipantRow,
-  RoomRow,
-  RoomScheduledOperationKind,
-} from "../src/room.js";
+import type { ParticipantRow, RoomRow } from "../src/room.js";
 import {
   RoomPersistence,
+  migrateRoomSchema,
   type RoomPersistenceDependencies,
 } from "../src/room/RoomPersistence.js";
 
@@ -121,15 +118,15 @@ describe("RoomPersistence モジュール", () => {
     const fresh = createStorage((sql) =>
       sql.includes("MAX(version)") ? [{ version: 0 }] : [],
     );
-    await new RoomPersistence(createDeps(fresh)).initializeRoomSchema();
+    migrateRoomSchema(createDeps(fresh).storage.sql);
     expect(fresh.calls.some((call) => call.sql.includes("CREATE TABLE"))).toBe(
       true,
     );
 
     const migrated = createStorage((sql) =>
-      sql.includes("MAX(version)") ? [{ version: 1 }] : [],
+      sql.includes("MAX(version)") ? [{ version: 8 }] : [],
     );
-    await new RoomPersistence(createDeps(migrated)).initializeRoomSchema();
+    migrateRoomSchema(createDeps(migrated).storage.sql);
     expect(
       migrated.calls.some((call) => call.sql.includes("flarelobby_rooms (")),
     ).toBe(false);
@@ -249,30 +246,19 @@ describe("RoomPersistence モジュール", () => {
     ).toThrow();
   });
 
-  it("プレイヤー数と参加者・設定の更新文を発行する", () => {
+  it("プレイヤー数を集計しホストと revision を更新する", () => {
     const storage = createStorage((sql) =>
       sql.includes("COUNT(*)") ? [{ total: 2, ready: 1 }] : [],
     );
     const persistence = new RoomPersistence(createDeps(storage));
 
     expect(persistence.readPlayerCounts()).toEqual({ total: 2, ready: 1 });
-    persistence.insertParticipant("p-1", "player", "player-1", null, 0, NOW);
-    persistence.deleteParticipant("p-1");
-    persistence.updateParticipantReady("p-1", true);
-    persistence.updateParticipantReady("p-1", false);
-    persistence.updateParticipantTeam("p-1", "red");
     persistence.setHost(participantRow());
     persistence.incrementRevision(1);
-    persistence.updateRoomState("in_progress", null, 2);
-    persistence.updateRoomSettings("{}", 3);
-
     const statements = storage.calls.map((call) => call.sql);
     expect(
-      statements.some((sql) =>
-        sql.includes("INSERT INTO flarelobby_room_participants"),
-      ),
+      statements.some((sql) => sql.includes("SET host_participant_id")),
     ).toBe(true);
-    expect(statements.some((sql) => sql.includes("SET ready = ?"))).toBe(true);
     expect(statements.some((sql) => sql.includes("SET revision = ?"))).toBe(
       true,
     );
@@ -298,6 +284,7 @@ describe("RoomPersistence モジュール", () => {
 
   it("期限処理の登録・取消・一覧・Alarm 同期を行う", async () => {
     const storage = createStorage((sql) => {
+      if (sql.includes("FROM flarelobby_rooms")) return [roomRow()];
       if (sql.includes("COUNT(*)")) return [{ count: 1 }];
       if (sql.includes("MIN(due_at)")) return [{ nextDueAt: 1_000 }];
       if (sql.includes("FROM flarelobby_room_scheduled_operations"))
@@ -313,26 +300,26 @@ describe("RoomPersistence モジュール", () => {
     });
     const persistence = new RoomPersistence(createDeps(storage));
 
-    const scheduled = persistence.scheduleOperation(
-      "op-1",
-      1_000,
-      "room_retention" as RoomScheduledOperationKind,
-      "{}",
-    );
+    const scheduled = await persistence.scheduleOperation({
+      id: "op-1",
+      dueAt: 1000,
+      kind: "room_retention",
+      payload: {},
+    });
     expect(scheduled).toMatchObject({ id: "op-1", dueAt: 1_000 });
     await expect(persistence.cancelScheduledOperation("op-1")).resolves.toBe(
       true,
     );
 
     const empty = createStorage((sql) =>
-      sql.includes("COUNT(*)") ? [{ count: 0 }] : [],
+      sql.includes("COUNT(*)") ? [{ count: 0 }] : [{ nextDueAt: null }],
     );
     await expect(
       new RoomPersistence(createDeps(empty)).cancelScheduledOperation("op-1"),
     ).resolves.toBe(false);
 
     expect(persistence.readScheduledOperations()).toHaveLength(1);
-    await expect(persistence.getNextAlarm()).resolves.toBeNull();
+    await expect(persistence.getNextAlarm()).resolves.toBe(1000);
 
     await persistence.synchronizeAlarm();
     expect(storage.alarms).toContain(1_000);
@@ -383,29 +370,30 @@ describe("RoomPersistence モジュール", () => {
     };
     const storage = createStorage((sql) => {
       if (sql.includes("FROM flarelobby_rooms")) return [roomRow()];
-      if (sql.includes("FROM flarelobby_room_processed_commands"))
-        return [stored];
+      if (sql.includes("FROM flarelobby_processed_commands")) return [stored];
       return [];
     });
     const persistence = new RoomPersistence(createDeps(storage));
 
     // 同一内容の再登録は保存済みを返す。
-    const replayed = await persistence.recordProcessedCommand(
-      "request-1",
-      "room.set_ready",
-      { ready: true },
-      { revision: 2 },
-    );
+    const replayed = await persistence.recordProcessedCommand({
+      requestId: "request-1",
+      command: "room.set_ready",
+      payload: { ready: true },
+      result: { revision: 2 },
+      createdAt: NOW,
+    });
     expect(replayed.command).toBe("room.set_ready");
 
     // 異なる内容は CONFLICT になる。
     await expect(
-      persistence.recordProcessedCommand(
-        "request-1",
-        "room.close",
-        { ready: true },
-        { revision: 2 },
-      ),
+      persistence.recordProcessedCommand({
+        requestId: "request-1",
+        command: "room.close",
+        payload: { ready: true },
+        result: { revision: 2 },
+        createdAt: NOW,
+      }),
     ).rejects.toMatchObject({ code: "CONFLICT" });
 
     // 復元は保存済みスナップショットを返す。
@@ -441,19 +429,32 @@ describe("RoomPersistence モジュール", () => {
       ),
     ).toBeNull();
 
-    // 新規保存は凍結値を返す。
+    let inserted = false;
     const fresh = createStorage((sql) => {
       if (sql.includes("FROM flarelobby_rooms")) return [roomRow()];
+      if (sql.includes("INSERT INTO flarelobby_processed_commands"))
+        inserted = true;
+      if (inserted && sql.includes("FROM flarelobby_processed_commands"))
+        return [
+          {
+            ...stored,
+            requestId: "request-9",
+            payloadJson: '{"ready":false}',
+            resultJson: '{"revision":3}',
+          },
+        ];
+      if (sql.includes("MIN(due_at)")) return [{ nextDueAt: NOW + 60000 }];
       return [];
     });
     const created = await new RoomPersistence(
       createDeps(fresh),
-    ).recordProcessedCommand(
-      "request-9",
-      "room.set_ready",
-      { ready: false },
-      { revision: 3 },
-    );
+    ).recordProcessedCommand({
+      requestId: "request-9",
+      command: "room.set_ready",
+      payload: { ready: false },
+      result: { revision: 3 },
+      createdAt: NOW,
+    });
     expect(created).toMatchObject({
       requestId: "request-9",
       command: "room.set_ready",
@@ -462,12 +463,13 @@ describe("RoomPersistence モジュール", () => {
 
     // 未初期化への保存は CONFLICT になる。
     await expect(
-      new RoomPersistence(createDeps(createStorage())).recordProcessedCommand(
-        "request-1",
-        "room.set_ready",
-        {},
-        {},
-      ),
+      new RoomPersistence(createDeps(createStorage())).recordProcessedCommand({
+        requestId: "request-1",
+        command: "room.set_ready",
+        payload: {},
+        result: {},
+        createdAt: NOW,
+      }),
     ).rejects.toMatchObject({ code: "CONFLICT" });
 
     // 保持期限のオーバーフローは INVALID_PAYLOAD になる。
@@ -481,7 +483,13 @@ describe("RoomPersistence モジュール", () => {
     await expect(
       new RoomPersistence(
         createDeps(overflow, () => Number.MAX_SAFE_INTEGER),
-      ).recordProcessedCommand("request-1", "room.set_ready", {}, {}),
+      ).recordProcessedCommand({
+        requestId: "request-1",
+        command: "room.set_ready",
+        payload: {},
+        result: {},
+        createdAt: NOW,
+      }),
     ).rejects.toMatchObject({ code: "INVALID_PAYLOAD" });
   });
 
@@ -495,8 +503,7 @@ describe("RoomPersistence モジュール", () => {
       expiresAt: NOW - 1,
     };
     const storage = createStorage((sql) => {
-      if (sql.includes("FROM flarelobby_room_processed_commands"))
-        return [expired];
+      if (sql.includes("FROM flarelobby_processed_commands")) return [expired];
       return [];
     });
     const persistence = new RoomPersistence(createDeps(storage));
@@ -504,19 +511,15 @@ describe("RoomPersistence モジュール", () => {
     expect(persistence.readProcessedCommand("request-1")).toBeNull();
     expect(
       storage.calls.some((call) =>
-        call.sql.includes("DELETE FROM flarelobby_room_processed_commands"),
+        call.sql.includes("DELETE FROM flarelobby_processed_commands"),
       ),
     ).toBe(true);
     persistence.purgeExpiredProcessedCommands(NOW);
   });
 
-  it("スナップショット結果のパースとイベント記録・再開読取を行う", () => {
+  it("イベント記録・再開読取を行う", () => {
     const storage = createStorage();
     const persistence = new RoomPersistence(createDeps(storage));
-
-    expect(persistence.parseRoomSnapshotResult('{"revision":5}')).toMatchObject(
-      { revision: 5 },
-    );
 
     // 未初期化では記録しない。
     persistence.recordRoomEvent({

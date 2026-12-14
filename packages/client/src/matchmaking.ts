@@ -1,8 +1,13 @@
+import {
+  EventReconnect,
+  normalizeClientError,
+  isCancelledError,
+  isRetryableReconnectError,
+} from "./connection/reconnect.js";
 import { FlareLobbyError, getMatchmakingSearchWidth } from "@flarelobby/core";
 import type {
   AnyFlareLobbyApp,
   FlareLobbyApp,
-  FlareLobbyErrorCode,
   JsonObject,
   JsonValue,
   MatchmakingPool,
@@ -22,7 +27,6 @@ import type {
 } from "./client.js";
 import {
   createRoomHandle,
-  normalizeRoomReconnectOptions,
   type CustomRoomTransport,
   type PlayerRoom,
   type RoomConnectionResult,
@@ -445,7 +449,7 @@ class MatchmakingTicketImpl<
   private snapshotState: MatchmakingTicketSnapshot<TApp>;
   private readonly poolId: string;
   private readonly transport: MatchmakingTransport<TApp>;
-  private readonly reconnectOptions: Required<RoomReconnectOptions>;
+  private readonly reconnect: EventReconnect;
   private readonly roomReconnectOptions: RoomReconnectOptions | undefined;
   private readonly progressListeners = new Set<
     MatchmakingProgressListener<TApp>
@@ -458,8 +462,6 @@ class MatchmakingTicketImpl<
   private unsubscribeConnectionClose: () => void = (): void => undefined;
   private connectionStatusState: MatchmakingTicketConnectionStatus =
     "disconnected";
-  private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-  private reconnectAttempt = 0;
   private lastSequence = 0;
   private queuedAtMs: number | undefined;
   private searchWidthState: number;
@@ -483,7 +485,11 @@ class MatchmakingTicketImpl<
     this.poolId = poolId;
     this.inlineConnection = connection;
     this.roomReconnectOptions = reconnectOptions;
-    this.reconnectOptions = normalizeRoomReconnectOptions(reconnectOptions);
+    this.reconnect = new EventReconnect(reconnectOptions, {
+      stopped: () => this.stopped || isTerminalStatus(this.status),
+      connect: () => this.connect(),
+      status: (status) => this.setConnectionStatus(status),
+    });
     this.queuedAtMs = getQueuedAtMs(snapshot);
     this.searchWidthState = getCurrentSearchWidth(snapshot, this.queuedAtMs);
   }
@@ -705,10 +711,7 @@ class MatchmakingTicketImpl<
     }
 
     this.stopped = true;
-    if (this.reconnectTimer !== undefined) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = undefined;
-    }
+    this.reconnect.cancel();
     this.stopConnection();
     this.rejectWaiters(new FlareLobbyError("CANCELLED"));
     this.progressListeners.clear();
@@ -734,7 +737,7 @@ class MatchmakingTicketImpl<
     }
 
     this.attachConnection(connection);
-    this.reconnectAttempt = 0;
+    this.reconnect.reset();
     this.setConnectionStatus("connected");
     /* v8 ignore next -- 確立と購読は同一タスクで連続するため、直後の停止は起きない防御です。 */
     if (this.stopped) {
@@ -1041,53 +1044,7 @@ class MatchmakingTicketImpl<
       return;
     }
 
-    this.scheduleReconnect();
-  }
-
-  /** 切断後の再接続を再試行回数の上限内で遅延実行します。 */
-  private scheduleReconnect(): void {
-    /* v8 ignore next -- 切断通知は接続ごとに単発で、再試行時はタイマー解除済みのため多重化しない防御です。 */
-    if (this.reconnectTimer !== undefined) {
-      return;
-    }
-
-    if (this.reconnectAttempt >= this.reconnectOptions.maxAttempts) {
-      return;
-    }
-
-    this.setConnectionStatus("reconnecting");
-    const delay = this.reconnectDelay(this.reconnectAttempt);
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = undefined;
-      void this.attemptReconnect();
-    }, delay);
-  }
-
-  private async attemptReconnect(): Promise<void> {
-    /* v8 ignore next -- 待機は破棄・終端時に取り消されるため、実行時に停止・終端済みにはならない防御です。 */
-    if (this.stopped || isTerminalStatus(this.status)) {
-      return;
-    }
-
-    this.reconnectAttempt += 1;
-    try {
-      await this.connect();
-      this.reconnectAttempt = 0;
-    } catch (error) {
-      if (
-        this.stopped ||
-        !isRetryableReconnectError(normalizeClientError(error).code)
-      ) {
-        this.setConnectionStatus("disconnected");
-        return;
-      }
-
-      if (this.reconnectAttempt < this.reconnectOptions.maxAttempts) {
-        this.scheduleReconnect();
-      } else {
-        this.setConnectionStatus("disconnected");
-      }
-    }
+    this.reconnect.schedule();
   }
 
   private requestResync(): void {
@@ -1104,23 +1061,8 @@ class MatchmakingTicketImpl<
     this.unsubscribeConnectionClose();
     this.connection?.close(1000, "ticket settled");
     this.connection = undefined;
-    if (this.reconnectTimer !== undefined) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = undefined;
-    }
+    this.reconnect.cancel();
     this.setConnectionStatus("disconnected");
-  }
-
-  private reconnectDelay(attempt: number): number {
-    const exponential = Math.min(
-      this.reconnectOptions.maxDelayMs,
-      this.reconnectOptions.baseDelayMs * 2 ** attempt,
-    );
-    const jitter =
-      this.reconnectOptions.jitterRatio === 0
-        ? 0
-        : (Math.random() * 2 - 1) * this.reconnectOptions.jitterRatio;
-    return Math.max(0, Math.round(exponential * (1 + jitter)));
   }
 
   private setConnectionStatus(status: MatchmakingTicketConnectionStatus): void {
@@ -1390,20 +1332,6 @@ function ticketStatusRank(status: MatchmakingTicketStatus): number {
 
 function isTerminalStatus(status: MatchmakingTicketStatus): boolean {
   return status === "matched" || status === "cancelled" || status === "expired";
-}
-
-function isRetryableReconnectError(code: FlareLobbyErrorCode): boolean {
-  return code === "CONNECTION_FAILED" || code === "CANCELLED";
-}
-
-function isCancelledError(error: unknown): boolean {
-  return error instanceof FlareLobbyError && error.code === "CANCELLED";
-}
-
-function normalizeClientError(error: unknown): FlareLobbyError {
-  return error instanceof FlareLobbyError
-    ? error
-    : new FlareLobbyError("CONNECTION_FAILED");
 }
 
 function requestSignalOptions(

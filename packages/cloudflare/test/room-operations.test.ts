@@ -7,13 +7,6 @@ import { authenticateGatewayRequest } from "../src/security.js";
 import type { ParticipantRow, RoomRow } from "../src/room.js";
 import {
   RoomOperations,
-  close,
-  kick,
-  selectTeam,
-  setReady,
-  startMatch,
-  transferHost,
-  updateSettings,
   type RoomOperationsDependencies,
 } from "../src/room/RoomOperations.js";
 
@@ -85,12 +78,15 @@ function snapshot(revision = 2): RoomSnapshot {
   return { revision } as unknown as RoomSnapshot;
 }
 
+type Overrides = RoomOperationsDependencies &
+  RoomOperationsDependencies["persistence"];
+
 function createDeps(
-  overrides: Partial<RoomOperationsDependencies> = {},
+  overrides: Partial<Overrides> = {},
+  room = roomRow(),
 ): RoomOperationsDependencies & {
   readonly calls: { exec: unknown[][]; broadcast: unknown[][] };
 } {
-  const room = roomRow();
   const participant = participantRow();
   const calls: { exec: unknown[][]; broadcast: unknown[][] } = {
     exec: [],
@@ -101,14 +97,12 @@ function createDeps(
     room,
     participant,
   };
-  return {
-    readRoomRow: () => room,
+  const deps = {
     readParticipantById: (id: string) =>
       id === participant.participantId ? participant : undefined,
     readParticipantByPlayerId: (id: string) =>
       id === participant.playerId ? participant : undefined,
     readPlayerCounts: () => ({ total: 2, ready: 2 }),
-    readSnapshot: () => snapshot(),
     readRequiredSnapshot: () => snapshot(),
     authenticateParticipant: vi.fn(async () => actor),
     authenticateHost: vi.fn(async () => actor),
@@ -130,11 +124,10 @@ function createDeps(
         result,
     ),
     enqueueCustomRoomIndexSync: vi.fn(async () => undefined),
-    getMinimumPlayers: () => 1,
-    getRequireAllPlayersReady: () => 1,
     ...overrides,
     calls,
   };
+  return { ...deps, persistence: deps };
 }
 
 describe("RoomOperations モジュール", () => {
@@ -201,7 +194,7 @@ describe("RoomOperations モジュール", () => {
       restoreOperationResult: () => replayed,
     });
     await expect(
-      setReady(replayDeps, {
+      new RoomOperations(replayDeps).setReady({
         gatewayPrincipal: envelope,
         participantId: "participant-1",
         requestId: "request-1",
@@ -225,7 +218,7 @@ describe("RoomOperations モジュール", () => {
       }),
     ).rejects.toMatchObject({ code: "CONFLICT" });
 
-    const result = await selectTeam(deps, {
+    const result = await new RoomOperations(deps).selectTeam({
       gatewayPrincipal: envelope,
       participantId: "participant-1",
       requestId: "request-2",
@@ -233,7 +226,7 @@ describe("RoomOperations モジュール", () => {
     });
     expect(result.revision).toBe(2);
 
-    const cleared = await selectTeam(deps, {
+    const cleared = await new RoomOperations(deps).selectTeam({
       gatewayPrincipal: envelope,
       participantId: "participant-1",
       requestId: "request-3",
@@ -246,7 +239,7 @@ describe("RoomOperations モジュール", () => {
     const deps = createDeps();
     const envelope = await createGatewayPrincipal("principal-1");
 
-    const result = await updateSettings(deps, {
+    const result = await new RoomOperations(deps).updateSettings({
       gatewayPrincipal: envelope,
       participantId: "participant-1",
       requestId: "request-1",
@@ -292,7 +285,7 @@ describe("RoomOperations モジュール", () => {
             ? participantRow()
             : undefined,
     });
-    const result = await transferHost(withOther, {
+    const result = await new RoomOperations(withOther).transferHost({
       ...base,
       requestId: "request-2",
       targetParticipantId: "participant-2",
@@ -339,7 +332,7 @@ describe("RoomOperations モジュール", () => {
       readParticipantByPlayerId: (id: string) =>
         id === "other-player" ? other : undefined,
     });
-    const byId = await kick(withOther, {
+    const byId = await new RoomOperations(withOther).kick({
       gatewayPrincipal: envelope,
       participantId: "participant-1",
       requestId: "request-3",
@@ -348,7 +341,7 @@ describe("RoomOperations モジュール", () => {
     });
     expect(byId.revision).toBe(2);
 
-    const byPlayer = await kick(withOther, {
+    const byPlayer = await new RoomOperations(withOther).kick({
       gatewayPrincipal: envelope,
       participantId: "participant-1",
       requestId: "request-4",
@@ -367,10 +360,12 @@ describe("RoomOperations モジュール", () => {
     };
 
     // 最少人数未満は CONFLICT になる。
-    const few = createDeps({
-      readPlayerCounts: () => ({ total: 1, ready: 1 }),
-      getMinimumPlayers: () => 2,
-    });
+    const few = createDeps(
+      {
+        readPlayerCounts: () => ({ total: 1, ready: 1 }),
+      },
+      roomRow({ minimumPlayers: 2 }),
+    );
     await expect(
       new RoomOperations(few).startMatch(base),
     ).rejects.toMatchObject({
@@ -386,7 +381,10 @@ describe("RoomOperations モジュール", () => {
     ).rejects.toMatchObject({ code: "CONFLICT" });
 
     const deps = createDeps();
-    const result = await startMatch(deps, { ...base, requestId: "r3" });
+    const result = await new RoomOperations(deps).startMatch({
+      ...base,
+      requestId: "r3",
+    });
     expect(result.revision).toBe(2);
     expect(deps.calls.exec).toHaveLength(2);
   });
@@ -401,37 +399,26 @@ describe("RoomOperations モジュール", () => {
     };
 
     // 終了済みは ROOM_FINISHED になる。
-    const finished = createDeps({
-      authenticateHost: vi.fn(async () => ({
-        principal: { id: "p", playerId: "principal-1-player" } as never,
-        room: roomRow(),
-        participant: participantRow(),
-      })),
-      readRoomRow: () => roomRow({ state: "finished" }),
-    });
+    const finished = createDeps({}, roomRow({ state: "finished" }));
     await expect(
       new RoomOperations(finished).close(base),
     ).rejects.toMatchObject({
       code: "ROOM_FINISHED",
     });
 
-    // 未初期化は ROOM_FINISHED になる。
-    const missing = createDeps({ readRoomRow: () => undefined });
-    await expect(
-      new RoomOperations(missing).close({ ...base, requestId: "r2" }),
-    ).rejects.toMatchObject({ code: "ROOM_FINISHED" });
-
-    // 保持期限のオーバーフローは INVALID_PAYLOAD になる。
-    const overflow = createDeps({
-      readRoomRow: () =>
-        roomRow({ finishedRoomRetentionMs: Number.MAX_SAFE_INTEGER }),
-    });
+    const overflow = createDeps(
+      {},
+      roomRow({ finishedRoomRetentionMs: Number.MAX_SAFE_INTEGER }),
+    );
     await expect(
       new RoomOperations(overflow).close({ ...base, requestId: "r3" }),
     ).rejects.toMatchObject({ code: "INVALID_PAYLOAD" });
 
     const deps = createDeps();
-    const result = await close(deps, { ...base, requestId: "r4" });
+    const result = await new RoomOperations(deps).close({
+      ...base,
+      requestId: "r4",
+    });
     expect(result.revision).toBe(2);
     expect(deps.calls.exec).toHaveLength(2);
   });
@@ -448,7 +435,7 @@ describe("RoomOperations モジュール", () => {
       restoreOperationResult: () => replayed,
     });
     await expect(
-      selectTeam(selectTeamReplayed, {
+      new RoomOperations(selectTeamReplayed).selectTeam({
         ...base,
         requestId: "request-1",
         teamId: "red",
@@ -459,7 +446,7 @@ describe("RoomOperations モジュール", () => {
       restoreOperationResult: () => replayed,
     });
     await expect(
-      updateSettings(updateSettingsReplayed, {
+      new RoomOperations(updateSettingsReplayed).updateSettings({
         ...base,
         requestId: "request-1",
         settings: {},
@@ -470,7 +457,7 @@ describe("RoomOperations モジュール", () => {
       restoreOperationResult: () => replayed,
     });
     await expect(
-      transferHost(transferReplayed, {
+      new RoomOperations(transferReplayed).transferHost({
         ...base,
         requestId: "request-1",
         targetParticipantId: "participant-2",
@@ -481,7 +468,7 @@ describe("RoomOperations モジュール", () => {
       restoreOperationResult: () => replayed,
     });
     await expect(
-      kick(kickReplayed, {
+      new RoomOperations(kickReplayed).kick({
         ...base,
         requestId: "request-1",
         targetParticipantId: "participant-2",
@@ -492,14 +479,22 @@ describe("RoomOperations モジュール", () => {
       restoreOperationResult: () => replayed,
     });
     await expect(
-      startMatch(startReplayed, { ...base, requestId: "request-1", at: NOW }),
+      new RoomOperations(startReplayed).startMatch({
+        ...base,
+        requestId: "request-1",
+        at: NOW,
+      }),
     ).resolves.toBe(replayed);
 
     const closeReplayed = createDeps({
       restoreOperationResult: () => replayed,
     });
     await expect(
-      close(closeReplayed, { ...base, requestId: "request-1", at: NOW }),
+      new RoomOperations(closeReplayed).close({
+        ...base,
+        requestId: "request-1",
+        at: NOW,
+      }),
     ).resolves.toBe(replayed);
 
     for (const replayDeps of [

@@ -2,7 +2,6 @@ import { evictDurableObject, env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { Participant, JsonValue } from "@flarelobby/core";
 
-import { createGatewayPrincipalEnvelope } from "../src/index.js";
 import type {
   RoomInitializationOptions,
   RoomOperationResult,
@@ -13,66 +12,11 @@ import type {
   RoomDurableObject,
 } from "../src/index.js";
 
-function createRoomOptions(
-  roomId: string,
-  overrides: Partial<RoomInitializationOptions> = {},
-): RoomInitializationOptions {
-  return {
-    room: {
-      id: roomId,
-      kind: "custom",
-      invitationCode: "4F9K2D",
-      visibility: "unlisted",
-      settings: { map: "forest" },
-      metadata: { title: "検証ルーム" },
-    },
-    host: {
-      participantId: "participant-host",
-      playerId: "player-host",
-    },
-    participants: [
-      {
-        kind: "player",
-        id: "participant-host",
-        player: { id: "player-host" },
-        teamId: null,
-        ready: false,
-      },
-    ],
-    teams: [{ id: "red" }, { id: "blue" }],
-    maxPlayers: 4,
-    finishedRoomRetentionMs: 60_000,
-    ...overrides,
-  };
-}
-
-async function createGatewayPrincipal(
-  principalId: string,
-  playerId = principalId,
-): Promise<{ readonly token: string }> {
-  const result = await createGatewayPrincipalEnvelope(
-    env.FLARE_LOBBY_TOKEN_SECRET,
-    { id: principalId, playerId },
-  );
-
-  if (!result.ok) {
-    throw new Error("Gateway 主体証明を作成できません。");
-  }
-
-  return result.value;
-}
-
-async function readErrorCode(
-  operation: () => Promise<unknown>,
-): Promise<string | undefined> {
-  try {
-    await operation();
-  } catch (error) {
-    return (error as { code?: string }).code;
-  }
-
-  return undefined;
-}
+import {
+  createRoomOptions,
+  createGatewayPrincipal,
+  readErrorCode,
+} from "./room-fixtures.js";
 
 describe("Room Durable Object の永続状態とライフサイクル", () => {
   it("roomId から同じ Durable Object を解決し、初期化を冪等に実行する", async () => {
@@ -120,6 +64,51 @@ describe("Room Durable Object の永続状態とライフサイクル", () => {
 
       expect(roomCount).toBe(1);
       expect(participantCount).toBe(1);
+    });
+  });
+
+  it("v7 から v8 への再構築で期限処理・処理済みコマンド・状態を保持する", async () => {
+    const roomId = `room-migration-${crypto.randomUUID()}`;
+    const room = env.FLARE_LOBBY_ROOMS.getByName(roomId);
+    const snapshot = await room.initialize(createRoomOptions(roomId));
+    const operation = await room.scheduleOperation({
+      id: "pending",
+      kind: "noop",
+      dueAt: Date.now() + 60_000,
+      payload: { value: 1 },
+    });
+    const command = await room.recordProcessedCommand({
+      requestId: "saved",
+      command: "ready",
+      payload: { ready: true },
+      result: { revision: snapshot.revision },
+    });
+    await runInDurableObject(room, (_instance, state) => {
+      // 現行の新規作成用 DDL は v8 と同じ制約なので、旧テーブルを再現する。
+      state.storage.sql.exec(`
+        CREATE TABLE legacy_operations (
+          operation_id TEXT PRIMARY KEY, due_at INTEGER NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('noop', 'room_retention')),
+          payload_json TEXT NOT NULL
+        );
+        INSERT INTO legacy_operations SELECT * FROM flarelobby_room_scheduled_operations;
+        DROP TABLE flarelobby_room_scheduled_operations;
+        ALTER TABLE legacy_operations RENAME TO flarelobby_room_scheduled_operations;
+        DELETE FROM flarelobby_room_schema_migrations WHERE version = 8;
+      `);
+    });
+    await evictDurableObject(room);
+    expect(await room.getSnapshot()).toEqual(snapshot);
+    expect(await room.listScheduledOperations()).toContainEqual(operation);
+    expect(await room.getProcessedCommand(command.requestId)).toEqual(command);
+    await runInDurableObject(room, (_instance, state) => {
+      expect(
+        state.storage.sql
+          .exec(
+            "SELECT MAX(version) AS version FROM flarelobby_room_schema_migrations",
+          )
+          .one()["version"],
+      ).toBe(8);
     });
   });
 
