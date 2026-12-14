@@ -105,7 +105,9 @@ describe("Supabase JWT verification", () => {
       verifySupabaseAccessToken(`Bearer ${invalidAlgorithm}`, projectUrl),
     ).resolves.toBeNull();
 
-    const tampered = `${valid.slice(0, -1)}${valid.endsWith("a") ? "b" : "a"}`;
+    // Base64URL の末尾は未使用ビットだけが変わることがあるため、署名の先頭を変更する。
+    const start = valid.lastIndexOf(".") + 1;
+    const tampered = `${valid.slice(0, start)}${valid[start] === "a" ? "b" : "a"}${valid.slice(start + 1)}`;
     await expect(
       verifySupabaseAccessToken(`Bearer ${tampered}`, projectUrl),
     ).resolves.toBeNull();
