@@ -405,6 +405,36 @@ describe("@flarelobby/client party", () => {
     expect(party.snapshot.invites).toHaveLength(0);
   });
 
+  it("再接続直後の購読前に届いた履歴は最新 100 件を順に配信し、再送を無視する", async () => {
+    vi.useFakeTimers();
+    const client = createFlareLobbyClient({
+      endpoint: "https://example.test",
+      getAccessToken: () => "access-token",
+      fetch: createFetch().fetch,
+      webSocket,
+    });
+    const party = await client.createParty({ reconnect: reconnectOptions });
+    const received: number[] = [];
+    party.on("update", ({ sequence }) => received.push(sequence));
+    FakeWebSocket.autoOpen = false;
+    FakeWebSocket.instances[0]!.drop();
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeWebSocket.instances[1]!;
+    socket.open();
+    const history = Array.from({ length: 101 }, (_, i) =>
+      partyEvent(i + 1, "member_joined", {
+        ...joinedSnapshot(),
+        revision: i + 2,
+      }),
+    );
+    for (const event of history) socket.receive(event);
+    await vi.advanceTimersByTimeAsync(0);
+    socket.receive(history[100]!);
+    expect(received).toEqual(Array.from({ length: 100 }, (_, i) => i + 2));
+    expect(party.revision).toBe(102);
+    client.dispose();
+  });
+
   it("一時切断後に after を付けて再接続し、履歴で状態を復元する", async () => {
     const { fetch, state } = createFetch();
     const client = createFlareLobbyClient({

@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -181,6 +181,51 @@ describe("パーティー単位のマッチング統合", () => {
     );
     expect(replayed.applied).toBe(false);
     expect(replayed.match.matchId).toBe(first.match.matchId);
+  });
+
+  it("メンバーが単独で待機中ならパーティーの投入を全て取り消し、競合解消後に再投入できる", async () => {
+    const pool = createPartyPool();
+    const stub: DurableObjectStub<MatchPoolDurableObject> =
+      env.FLARE_LOBBY_MATCH_POOLS.getByName(createMatchmakingPoolKey(pool));
+    await stub.initialize({ pool });
+    const party = await createTestParty("conflict");
+    const partyStub = env.FLARE_LOBBY_PARTIES.getByName(party.partyId);
+    const leader = await createGatewayPrincipal(party.leaderPlayerId);
+    const member = await createGatewayPrincipal(party.memberPlayerIds[1]);
+    const solo = await stub.createTicket({
+      gatewayPrincipal: member,
+      requestId: crypto.randomUUID(),
+      rating: 1_500,
+    });
+    const request = {
+      gatewayPrincipal: leader,
+      requestId: crypto.randomUUID(),
+      party: { partyId: party.partyId },
+      rating: 1_500,
+    };
+    const before = await stub.getSnapshot();
+    await runInDurableObject(stub, async (instance: MatchPoolDurableObject) => {
+      await expect(instance.createTicket(request)).rejects.toMatchObject({
+        code: "CONFLICT",
+      });
+    });
+    expect(await stub.getSnapshot()).toEqual(before);
+    await expect(
+      partyStub.getSnapshot({ gatewayPrincipal: leader }),
+    ).resolves.toMatchObject({ queuedTicket: null });
+
+    await stub.cancelMatchmakingTicket({
+      gatewayPrincipal: member,
+      ticketId: solo.id,
+    });
+    const ticket = await stub.createTicket(request);
+    expect(ticket.status).toBe("waiting");
+    expect(ticket.players?.map((player) => player.id).sort()).toEqual(
+      [...party.memberPlayerIds].sort(),
+    );
+    await expect(
+      partyStub.getSnapshot({ gatewayPrincipal: leader }),
+    ).resolves.toMatchObject({ queuedTicket: { ticketId: ticket.id } });
   });
 
   it("待機中の解散でチケットがキャンセルされる", async () => {
