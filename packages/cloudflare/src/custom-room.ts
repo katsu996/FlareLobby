@@ -952,40 +952,7 @@ async function normalizeCustomRoomCreationInput<TApp extends AnyFlareLobbyApp>(
   value: JsonObject,
   configuration: FlareLobbyConfiguration<TApp>,
 ): Promise<NormalizedCustomRoomCreationInput> {
-  const bodyRequestId = value["requestId"];
-  const headerRequestId = request.headers.get("Idempotency-Key");
-
-  if (
-    bodyRequestId !== undefined &&
-    (!isNonEmptyString(bodyRequestId) ||
-      bodyRequestId.length > MAX_REQUEST_ID_LENGTH)
-  ) {
-    throw new FlareLobbyError("INVALID_PAYLOAD", {
-      message: `requestId は 1 文字以上 ${MAX_REQUEST_ID_LENGTH} 文字以下の文字列で指定してください。`,
-    });
-  }
-
-  if (
-    headerRequestId !== null &&
-    (!isNonEmptyString(headerRequestId) ||
-      headerRequestId.length > MAX_REQUEST_ID_LENGTH)
-  ) {
-    throw new FlareLobbyError("INVALID_PAYLOAD", {
-      message: `Idempotency-Key は 1 文字以上 ${MAX_REQUEST_ID_LENGTH} 文字以下の文字列で指定してください。`,
-    });
-  }
-
-  if (
-    bodyRequestId !== undefined &&
-    headerRequestId !== null &&
-    bodyRequestId !== headerRequestId
-  ) {
-    throw new FlareLobbyError("CONFLICT", {
-      message: "requestId と Idempotency-Key が一致しません。",
-    });
-  }
-
-  const requestId = bodyRequestId ?? headerRequestId ?? crypto.randomUUID();
+  const requestId = normalizeRequestId(request, value);
   const rawName = value["name"] === undefined ? value["title"] : value["name"];
   const name =
     rawName === undefined ? DEFAULT_ROOM_NAME : normalizeRoomName(rawName);

@@ -205,13 +205,12 @@ export class PartyDurableObject extends DurableObject<Env> {
     const principal = await requireGatewayPrincipal(options, this.env);
     const normalized = normalizeCreation(options);
 
-    const replayed = this.readProcessedCommand(normalized.requestId);
+    const replayed = this.readProcessedCommand(
+      "party.create",
+      principal,
+      normalized,
+    );
     if (replayed !== undefined) {
-      if (
-        !sameProcessedCommand(replayed, "party.create", principal, normalized)
-      ) {
-        return rejectProcessedCommandConflict();
-      }
       return JSON.parse(replayed.resultJson) as PartySnapshot;
     }
 
@@ -261,13 +260,12 @@ export class PartyDurableObject extends DurableObject<Env> {
     const principal = await requireGatewayPrincipal(options, this.env);
     const normalized = normalizeInvite(options);
 
-    const replayed = this.readProcessedCommand(normalized.requestId);
+    const replayed = this.readProcessedCommand(
+      "party.invite",
+      principal,
+      normalized,
+    );
     if (replayed !== undefined) {
-      if (
-        !sameProcessedCommand(replayed, "party.invite", principal, normalized)
-      ) {
-        return rejectProcessedCommandConflict();
-      }
       return JSON.parse(replayed.resultJson) as PartyInvite;
     }
 
@@ -334,13 +332,12 @@ export class PartyDurableObject extends DurableObject<Env> {
     const principal = await requireGatewayPrincipal(options, this.env);
     const normalized = normalizeInviteAcceptance(options);
 
-    const replayed = this.readProcessedCommand(normalized.requestId);
+    const replayed = this.readProcessedCommand(
+      "party.accept",
+      principal,
+      normalized,
+    );
     if (replayed !== undefined) {
-      if (
-        !sameProcessedCommand(replayed, "party.accept", principal, normalized)
-      ) {
-        return rejectProcessedCommandConflict();
-      }
       return JSON.parse(replayed.resultJson) as PartySnapshot;
     }
 
@@ -421,16 +418,13 @@ export class PartyDurableObject extends DurableObject<Env> {
     const principal = await requireGatewayPrincipal(options, this.env);
     const normalized = normalizeOptionalRequestIdOperation(options);
 
-    if (normalized.requestId !== null) {
-      const replayed = this.readProcessedCommand(normalized.requestId);
-      if (replayed !== undefined) {
-        if (
-          !sameProcessedCommand(replayed, "party.leave", principal, normalized)
-        ) {
-          return rejectProcessedCommandConflict();
-        }
-        return parseReplayLeaveResult(replayed.resultJson);
-      }
+    const replayed = this.readProcessedCommand(
+      "party.leave",
+      principal,
+      normalized,
+    );
+    if (replayed !== undefined) {
+      return parseReplayLeaveResult(replayed.resultJson);
     }
 
     const state = this.requireState();
@@ -498,13 +492,12 @@ export class PartyDurableObject extends DurableObject<Env> {
     const principal = await requireGatewayPrincipal(options, this.env);
     const normalized = normalizeLeadershipTransfer(options);
 
-    const replayed = this.readProcessedCommand(normalized.requestId);
+    const replayed = this.readProcessedCommand(
+      "party.transfer",
+      principal,
+      normalized,
+    );
     if (replayed !== undefined) {
-      if (
-        !sameProcessedCommand(replayed, "party.transfer", principal, normalized)
-      ) {
-        return rejectProcessedCommandConflict();
-      }
       return JSON.parse(replayed.resultJson) as PartySnapshot;
     }
 
@@ -557,21 +550,13 @@ export class PartyDurableObject extends DurableObject<Env> {
     const principal = await requireGatewayPrincipal(options, this.env);
     const normalized = normalizeOptionalRequestIdOperation(options);
 
-    if (normalized.requestId !== null) {
-      const replayed = this.readProcessedCommand(normalized.requestId);
-      if (replayed !== undefined) {
-        if (
-          !sameProcessedCommand(
-            replayed,
-            "party.dissolve",
-            principal,
-            normalized,
-          )
-        ) {
-          return rejectProcessedCommandConflict();
-        }
-        return parseReplayDissolveResult(replayed.resultJson);
-      }
+    const replayed = this.readProcessedCommand(
+      "party.dissolve",
+      principal,
+      normalized,
+    );
+    if (replayed !== undefined) {
+      return parseReplayDissolveResult(replayed.resultJson);
     }
 
     this.requireLeader(principal.playerId);
@@ -1121,18 +1106,33 @@ export class PartyDurableObject extends DurableObject<Env> {
   }
 
   private readProcessedCommand(
-    requestId: string,
+    command: string,
+    principal: Principal,
+    normalized: {
+      readonly requestId: string | null;
+      readonly payloadJson: string;
+    },
   ): ProcessedCommandRow | undefined {
-    return this.ctx.storage.sql
+    if (normalized.requestId === null) return undefined;
+    const replayed = this.ctx.storage.sql
       .exec<ProcessedCommandRow>(
         `SELECT request_id AS requestId, command, player_id AS playerId,
                 payload_json AS payloadJson, result_json AS resultJson,
                 created_at AS createdAt
          FROM flarelobby_party_processed_commands
          WHERE request_id = ?`,
-        requestId,
+        normalized.requestId,
       )
       .toArray()[0];
+    if (
+      replayed !== undefined &&
+      (replayed.command !== command ||
+        replayed.playerId !== principal.playerId ||
+        replayed.payloadJson !== normalized.payloadJson)
+    ) {
+      return rejectProcessedCommandConflict();
+    }
+    return replayed;
   }
 
   private recordProcessedCommand(command: ProcessedCommandRow): void {
@@ -1178,68 +1178,7 @@ export class PartyDurableObject extends DurableObject<Env> {
   }
 }
 
-/**
- * 認証主体ごとの現在のパーティー所属を保持するレジストリ DO です。
- *
- * 各主体は同時に 1 つのパーティーへしか所属できない不変条件 (ADR-0005) を、
- * 主体 ID を分割キーとする単一 writer で原子的に検査します。
- */
-export class PartyMembershipDurableObject extends DurableObject<Env> {
-  public constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
-    this.ctx.blockConcurrencyWhile(async () => {
-      this.ctx.storage.sql.exec(`
-        CREATE TABLE IF NOT EXISTS flarelobby_party_memberships (
-          singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
-          player_id TEXT NOT NULL,
-          party_id TEXT NOT NULL
-        )
-      `);
-    });
-  }
-
-  /** 所属がない場合だけ `nextPartyId` へ進めます。既存なら `false` を返します。 */
-  public async claim(
-    playerId: string,
-    expectedPartyId: string | null,
-    nextPartyId: string,
-  ): Promise<boolean> {
-    const current = this.readCurrentPartyId();
-    if ((current ?? null) !== expectedPartyId) {
-      return false;
-    }
-    this.ctx.storage.sql.exec(
-      `INSERT INTO flarelobby_party_memberships (singleton_id, player_id, party_id)
-       VALUES (1, ?, ?)
-       ON CONFLICT(singleton_id) DO UPDATE SET party_id = excluded.party_id`,
-      playerId,
-      nextPartyId,
-    );
-    return true;
-  }
-
-  /** `partyId` が現在値と一致する場合だけ所属を解除します。 */
-  public async release(_playerId: string, partyId: string): Promise<boolean> {
-    const current = this.readCurrentPartyId();
-    if (current !== partyId) {
-      return false;
-    }
-    this.ctx.storage.sql.exec(
-      `DELETE FROM flarelobby_party_memberships WHERE singleton_id = 1`,
-    );
-    return true;
-  }
-
-  private readCurrentPartyId(): string | null {
-    const row = this.ctx.storage.sql
-      .exec<{ partyId: string }>(
-        `SELECT party_id AS partyId FROM flarelobby_party_memberships
-         WHERE singleton_id = 1`,
-      )
-      .toArray()[0];
-    return row?.partyId ?? null;
-  }
-}
+export { PartyMembershipDurableObject } from "./party-membership.js";
 
 function verifyGatewayPrincipal(
   gatewayPrincipal: GatewayPrincipalEnvelope,
@@ -1413,24 +1352,12 @@ function normalizeLeadershipTransfer(options: PartyLeadershipTransferOptions): {
   };
 }
 
-function sameProcessedCommand(
-  replayed: ProcessedCommandRow,
-  command: string,
-  principal: Principal,
-  normalized: { readonly payloadJson: string },
-): boolean {
-  return (
-    replayed.command === command &&
-    replayed.playerId === principal.playerId &&
-    replayed.payloadJson === normalized.payloadJson
-  );
-}
-
 function rejectProcessedCommandConflict(): never {
   throw new FlareLobbyError("CONFLICT", {
     message: "同じ requestId に異なる操作内容を指定できません。",
   });
 }
+
 function parseReplayLeaveResult(resultJson: string): PartySnapshot | null {
   const parsed: unknown = JSON.parse(resultJson);
   if (

@@ -2,7 +2,6 @@ import { evictDurableObject, env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { Participant, JsonValue } from "@flarelobby/core";
 
-import { createGatewayPrincipalEnvelope } from "../src/index.js";
 import type {
   RoomInitializationOptions,
   RoomOperationResult,
@@ -13,66 +12,11 @@ import type {
   RoomDurableObject,
 } from "../src/index.js";
 
-function createRoomOptions(
-  roomId: string,
-  overrides: Partial<RoomInitializationOptions> = {},
-): RoomInitializationOptions {
-  return {
-    room: {
-      id: roomId,
-      kind: "custom",
-      invitationCode: "4F9K2D",
-      visibility: "unlisted",
-      settings: { map: "forest" },
-      metadata: { title: "検証ルーム" },
-    },
-    host: {
-      participantId: "participant-host",
-      playerId: "player-host",
-    },
-    participants: [
-      {
-        kind: "player",
-        id: "participant-host",
-        player: { id: "player-host" },
-        teamId: null,
-        ready: false,
-      },
-    ],
-    teams: [{ id: "red" }, { id: "blue" }],
-    maxPlayers: 4,
-    finishedRoomRetentionMs: 60_000,
-    ...overrides,
-  };
-}
-
-async function createGatewayPrincipal(
-  principalId: string,
-  playerId = principalId,
-): Promise<{ readonly token: string }> {
-  const result = await createGatewayPrincipalEnvelope(
-    env.FLARE_LOBBY_TOKEN_SECRET,
-    { id: principalId, playerId },
-  );
-
-  if (!result.ok) {
-    throw new Error("Gateway 主体証明を作成できません。");
-  }
-
-  return result.value;
-}
-
-async function readErrorCode(
-  operation: () => Promise<unknown>,
-): Promise<string | undefined> {
-  try {
-    await operation();
-  } catch (error) {
-    return (error as { code?: string }).code;
-  }
-
-  return undefined;
-}
+import {
+  createRoomOptions,
+  createGatewayPrincipal,
+  readErrorCode,
+} from "./room-fixtures.js";
 
 describe("Room Durable Object の永続状態とライフサイクル", () => {
   it("roomId から同じ Durable Object を解決し、初期化を冪等に実行する", async () => {

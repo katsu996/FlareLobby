@@ -1,6 +1,6 @@
 # アーキテクチャ
 
-この文書は FlareLobby v0.1.0 の実装境界を示します。設計の正本は
+この文書は FlareLobby の実装境界を示します。設計の正本は
 [Issue #1](https://github.com/katsu996/FlareLobby/issues/1) であり、ここでは実装と
 運用に必要な保存境界、整合性、復旧経路を補足します。
 
@@ -13,6 +13,9 @@ flowchart LR
   Gateway --> Pool["Match Pool Durable Object\nPool 単位の SQLite 正本"]
   Gateway --> Rate["Rate Limit Durable Object\n主体単位の利用制限"]
   Room --> D1["D1\n公開一覧投影・レーティング・試合履歴"]
+  Gateway --> Party["Party Durable Object\nメンバー・招待・リーダー"]
+  Party --> Membership["Party Membership Durable Object\n主体ごとの所属"]
+  Pool --> Party
   Pool --> Room
   Gateway -.-> Analytics["Analytics Engine（任意）"]
   Gateway -.-> Logs["構造化ログ"]
@@ -31,6 +34,26 @@ flowchart LR
 Room と Match Pool は 1 個のグローバル Durable Object に集約しません。Pool から
 Room を初期化する場合も、Pool の整合性境界で成立意図を先に保存し、Room の初期化
 結果を確認してからチケットを `matched` へ進めます。
+
+## 実装の分担
+
+`packages/cloudflare/src/room.ts` と `match-pool.ts` が Durable Object の RPC と
+ライフサイクルの入口です。以下の分割先は同じインスタンス内で動作し、新しい
+Binding やストレージは必要ありません。
+
+- `room/`：`RoomPersistence` が SQLite の移行・復元・処理済みコマンドを扱います。
+  `RoomOperations` が認可後の操作、`RoomStateMachine` が状態遷移、
+  `RoomIndexSync` が D1 への投影、`RoomWebSocketHandler` が接続とコマンドの振り分けを担当します。
+- `match-pool/`：`TicketQueue` が作成・取消・期限切れ、`MatchSearch` が候補の検索・予約と
+  次回 Alarm の計算、`MatchSettlement` が Room 初期化と成立の再試行を担当します。
+  `TicketPersistence` がチケットと成立意図を同じ Pool の SQLite に保存します。
+- `party.ts` はパーティー単位の操作を、`party-membership.ts` は主体単位の所属を管理します。
+- `rating.ts` が結果登録の順序と D1 batch の境界を決め、`rating-storage.ts` が
+  レーティング行の初期化・取得と履歴の復元を担当します。
+
+Client SDK は `packages/client/src/connection/` で接続期限と再試行の処理を共有します。
+Room は再開トークンと `revision` を使い、Party とチケットは最後に適用した
+イベントの `sequence` から購読を再開します。
 
 ## 保存境界
 
