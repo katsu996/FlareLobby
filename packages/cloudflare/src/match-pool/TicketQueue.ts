@@ -163,8 +163,9 @@ export class TicketQueue {
         }
 
         try {
-          this.ctx.storage.sql.exec(
-            `INSERT INTO flarelobby_matchmaking_tickets (
+          this.ctx.storage.transactionSync(() => {
+            this.ctx.storage.sql.exec(
+              `INSERT INTO flarelobby_matchmaking_tickets (
             ticket_id,
             pool_id,
             player_id,
@@ -186,38 +187,32 @@ export class TicketQueue {
             party_id,
             party_revision
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'creating', ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`,
-            ticketId,
-            pool.poolId,
-            ownerId,
-            ratingValue,
-            createdAt,
-            null,
-            normalized.region,
-            normalized.inputMethod,
-            searchAttributesJson,
-            normalized.expiresAtMs,
-            membersJson,
-            partyId,
-            partyRevision,
-          );
+              ticketId,
+              pool.poolId,
+              ownerId,
+              ratingValue,
+              createdAt,
+              null,
+              normalized.region,
+              normalized.inputMethod,
+              searchAttributesJson,
+              normalized.expiresAtMs,
+              membersJson,
+              partyId,
+              partyRevision,
+            );
 
-          for (const memberId of memberIds) {
-            this.ctx.storage.sql.exec(
-              `INSERT INTO flarelobby_matchmaking_queue_players (
+            for (const memberId of memberIds) {
+              this.ctx.storage.sql.exec(
+                `INSERT INTO flarelobby_matchmaking_queue_players (
               player_id, ticket_id
             ) VALUES (?, ?)`,
-              memberId,
-              ticketId,
-            );
-          }
+                memberId,
+                ticketId,
+              );
+            }
+          });
         } catch {
-          // キュー投入済みの主体がいれば、N 人分の投入全体を拒否します。
-          this.ctx.storage.sql.exec(
-            `DELETE FROM flarelobby_matchmaking_queue_players
-             WHERE ticket_id = ?`,
-            ticketId,
-          );
-
           if (
             this.store.readActiveTicketByPlayer(principal.playerId) !==
             undefined
