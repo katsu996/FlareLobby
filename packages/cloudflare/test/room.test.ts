@@ -123,6 +123,51 @@ describe("Room Durable Object の永続状態とライフサイクル", () => {
     });
   });
 
+  it("v7 から v8 への再構築で期限処理・処理済みコマンド・状態を保持する", async () => {
+    const roomId = `room-migration-${crypto.randomUUID()}`;
+    const room = env.FLARE_LOBBY_ROOMS.getByName(roomId);
+    const snapshot = await room.initialize(createRoomOptions(roomId));
+    const operation = await room.scheduleOperation({
+      id: "pending",
+      kind: "noop",
+      dueAt: Date.now() + 60_000,
+      payload: { value: 1 },
+    });
+    const command = await room.recordProcessedCommand({
+      requestId: "saved",
+      command: "ready",
+      payload: { ready: true },
+      result: { revision: snapshot.revision },
+    });
+    await runInDurableObject(room, (_instance, state) => {
+      // 現行の新規作成用 DDL は v8 と同じ制約なので、旧テーブルを再現する。
+      state.storage.sql.exec(`
+        CREATE TABLE legacy_operations (
+          operation_id TEXT PRIMARY KEY, due_at INTEGER NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('noop', 'room_retention')),
+          payload_json TEXT NOT NULL
+        );
+        INSERT INTO legacy_operations SELECT * FROM flarelobby_room_scheduled_operations;
+        DROP TABLE flarelobby_room_scheduled_operations;
+        ALTER TABLE legacy_operations RENAME TO flarelobby_room_scheduled_operations;
+        DELETE FROM flarelobby_room_schema_migrations WHERE version = 8;
+      `);
+    });
+    await evictDurableObject(room);
+    expect(await room.getSnapshot()).toEqual(snapshot);
+    expect(await room.listScheduledOperations()).toContainEqual(operation);
+    expect(await room.getProcessedCommand(command.requestId)).toEqual(command);
+    await runInDurableObject(room, (_instance, state) => {
+      expect(
+        state.storage.sql
+          .exec(
+            "SELECT MAX(version) AS version FROM flarelobby_room_schema_migrations",
+          )
+          .one()["version"],
+      ).toBe(8);
+    });
+  });
+
   it("SQLite の状態を復元し、許可された遷移だけ revision を増加させる", async () => {
     const roomId = `room-transition-${crypto.randomUUID()}`;
     const room = env.FLARE_LOBBY_ROOMS.getByName(roomId);
