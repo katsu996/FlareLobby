@@ -381,6 +381,29 @@ interface PoolRow extends Record<string, SqlStorageValue> {
   teamSize: number;
 }
 
+const SELECT_TICKET = `SELECT
+          ticket_id AS ticketId,
+          pool_id AS poolId,
+          player_id AS playerId,
+          rating_value AS ratingValue,
+          created_at AS createdAt,
+          queued_at AS queuedAt,
+          region,
+          input_method AS inputMethod,
+          search_attributes_json AS searchAttributesJson,
+          status,
+          expires_at_ms AS expiresAtMs,
+          reserved_candidate_json AS reservedCandidateJson,
+          reserved_at AS reservedAt,
+          match_result_json AS matchResultJson,
+          matched_at AS matchedAt,
+          cancelled_at AS cancelledAt,
+          expired_at AS expiredAt,
+          members_json AS membersJson,
+          party_id AS partyId,
+          party_revision AS partyRevision
+         FROM flarelobby_matchmaking_tickets`;
+
 interface TicketRow extends Record<string, SqlStorageValue> {
   ticketId: string;
   poolId: string;
@@ -1981,28 +2004,7 @@ export class MatchPoolDurableObject
   ): Promise<MatchmakingTicketRecord[]> {
     const due = this.ctx.storage.sql
       .exec<TicketRow>(
-        `SELECT
-          ticket_id AS ticketId,
-          pool_id AS poolId,
-          player_id AS playerId,
-          rating_value AS ratingValue,
-          created_at AS createdAt,
-          queued_at AS queuedAt,
-          region,
-          input_method AS inputMethod,
-          search_attributes_json AS searchAttributesJson,
-          status,
-          expires_at_ms AS expiresAtMs,
-          reserved_candidate_json AS reservedCandidateJson,
-          reserved_at AS reservedAt,
-          match_result_json AS matchResultJson,
-          matched_at AS matchedAt,
-          cancelled_at AS cancelledAt,
-          expired_at AS expiredAt,
-          members_json AS membersJson,
-          party_id AS partyId,
-          party_revision AS partyRevision
-         FROM flarelobby_matchmaking_tickets
+        `${SELECT_TICKET}
          WHERE status IN ('creating', 'waiting') AND expires_at_ms <= ?
          ORDER BY expires_at_ms ASC, ticket_id ASC`,
         normalizedNow,
@@ -2489,28 +2491,7 @@ export class MatchPoolDurableObject
   private readTicketRow(ticketId: string): TicketRow | undefined {
     return this.ctx.storage.sql
       .exec<TicketRow>(
-        `SELECT
-          ticket_id AS ticketId,
-          pool_id AS poolId,
-          player_id AS playerId,
-          rating_value AS ratingValue,
-          created_at AS createdAt,
-          queued_at AS queuedAt,
-          region,
-          input_method AS inputMethod,
-          search_attributes_json AS searchAttributesJson,
-          status,
-          expires_at_ms AS expiresAtMs,
-          reserved_candidate_json AS reservedCandidateJson,
-          reserved_at AS reservedAt,
-          match_result_json AS matchResultJson,
-          matched_at AS matchedAt,
-          cancelled_at AS cancelledAt,
-          expired_at AS expiredAt,
-          members_json AS membersJson,
-          party_id AS partyId,
-          party_revision AS partyRevision
-         FROM flarelobby_matchmaking_tickets
+        `${SELECT_TICKET}
          WHERE ticket_id = ?`,
         ticketId,
       )
@@ -2523,28 +2504,7 @@ export class MatchPoolDurableObject
   ): readonly TicketRow[] {
     return this.ctx.storage.sql
       .exec<TicketRow>(
-        `SELECT
-          ticket_id AS ticketId,
-          pool_id AS poolId,
-          player_id AS playerId,
-          rating_value AS ratingValue,
-          created_at AS createdAt,
-          queued_at AS queuedAt,
-          region,
-          input_method AS inputMethod,
-          search_attributes_json AS searchAttributesJson,
-          status,
-          expires_at_ms AS expiresAtMs,
-          reserved_candidate_json AS reservedCandidateJson,
-          reserved_at AS reservedAt,
-          match_result_json AS matchResultJson,
-          matched_at AS matchedAt,
-          cancelled_at AS cancelledAt,
-          expired_at AS expiredAt,
-          members_json AS membersJson,
-          party_id AS partyId,
-          party_revision AS partyRevision
-         FROM flarelobby_matchmaking_tickets
+        `${SELECT_TICKET}
          WHERE status = 'waiting'
            AND queued_at IS NOT NULL
            AND expires_at_ms > ?
@@ -2559,28 +2519,7 @@ export class MatchPoolDurableObject
   private readActiveTicketByPlayer(playerId: string): TicketRow | undefined {
     return this.ctx.storage.sql
       .exec<TicketRow>(
-        `SELECT
-          ticket_id AS ticketId,
-          pool_id AS poolId,
-          player_id AS playerId,
-          rating_value AS ratingValue,
-          created_at AS createdAt,
-          queued_at AS queuedAt,
-          region,
-          input_method AS inputMethod,
-          search_attributes_json AS searchAttributesJson,
-          status,
-          expires_at_ms AS expiresAtMs,
-          reserved_candidate_json AS reservedCandidateJson,
-          reserved_at AS reservedAt,
-          match_result_json AS matchResultJson,
-          matched_at AS matchedAt,
-          cancelled_at AS cancelledAt,
-          expired_at AS expiredAt,
-          members_json AS membersJson,
-          party_id AS partyId,
-          party_revision AS partyRevision
-         FROM flarelobby_matchmaking_tickets
+        `${SELECT_TICKET}
          WHERE player_id = ? AND status IN ('creating', 'waiting', 'reserved')
          ORDER BY created_at ASC, ticket_id ASC
          LIMIT 1`,
