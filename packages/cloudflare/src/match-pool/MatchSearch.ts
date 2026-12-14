@@ -1,0 +1,179 @@
+import {
+  getNextMatchmakingSearchAt,
+  selectMatchCandidates,
+} from "@flarelobby/core";
+import type {
+  MatchmakingCandidateEvaluation,
+  MatchCandidate,
+  NormalizedMatchmakingSearchPolicy,
+} from "@flarelobby/core";
+import type { MatchmakingSearchResult, PoolRow } from "./MatchTypes.js";
+import { toPool, parseSearchPolicy, deepFreeze } from "./MatchInput.js";
+import type { TicketPersistence } from "./TicketPersistence.js";
+
+export class MatchSearch {
+  constructor(
+    private readonly ctx: DurableObjectState,
+    private readonly store: TicketPersistence,
+  ) {}
+
+  public searchCandidatesAt(
+    nowMs: number,
+    reserve = false,
+  ): MatchmakingSearchResult {
+    const pool = this.store.requirePool();
+    const policy = parseSearchPolicy(pool.searchPolicyJson);
+    const rows = this.store.readWaitingTicketRows(
+      policy.maxTicketsPerSearch,
+      nowMs,
+    );
+    const candidates = selectMatchCandidates(
+      rows.map((row) => this.store.toSearchTicket(row)),
+      { now: nowMs, policy },
+    );
+
+    const selected = reserve
+      ? candidates.filter(({ candidate }) =>
+          this.reserveCandidateRows(candidate, nowMs),
+        )
+      : candidates;
+    return this.createSearchResult(pool, policy, nowMs, selected, rows.length);
+  }
+
+  public searchAndReserveCandidatesAt(nowMs: number): MatchmakingSearchResult {
+    return this.searchCandidatesAt(nowMs, true);
+  }
+
+  private createSearchResult(
+    pool: PoolRow,
+    policy: NormalizedMatchmakingSearchPolicy,
+    nowMs: number,
+    candidates: readonly MatchmakingCandidateEvaluation[],
+    inspectedTicketCount: number,
+  ): MatchmakingSearchResult {
+    const nextSearchAt = this.getNextSearchAtForWaitingTickets(nowMs, policy);
+
+    return deepFreeze({
+      pool: toPool(pool),
+      searchPolicy: policy,
+      searchedAt: new Date(nowMs).toISOString(),
+      candidates,
+      inspectedTicketCount,
+      nextSearchAt:
+        nextSearchAt === null ? null : new Date(nextSearchAt).toISOString(),
+    });
+  }
+
+  private getNextSearchAtForWaitingTickets(
+    nowMs: number,
+    policy: NormalizedMatchmakingSearchPolicy,
+  ): number | null {
+    const rows = this.store.readWaitingTicketRows(
+      policy.maxTicketsPerSearch,
+      nowMs,
+    );
+    let nextSearchAt: number | null = null;
+
+    for (const row of rows) {
+      if (row.queuedAt === null) {
+        continue;
+      }
+
+      const candidate = getNextMatchmakingSearchAt(policy, row.queuedAt, nowMs);
+
+      if (
+        candidate !== null &&
+        (nextSearchAt === null || candidate < nextSearchAt)
+      ) {
+        nextSearchAt = candidate;
+      }
+    }
+
+    return nextSearchAt;
+  }
+
+  public reserveCandidateRows(
+    candidate: MatchCandidate,
+    reservedAtMs: number,
+  ): boolean {
+    const firstId = candidate.ticketIds[0];
+    const secondId = candidate.ticketIds[1];
+    const first = this.store.readTicketRow(firstId);
+    const second = this.store.readTicketRow(secondId);
+
+    if (
+      first === undefined ||
+      second === undefined ||
+      firstId === secondId ||
+      first.status !== "waiting" ||
+      second.status !== "waiting"
+    ) {
+      return false;
+    }
+
+    const reservedAt = new Date(reservedAtMs).toISOString();
+    const candidateJson = JSON.stringify(candidate);
+
+    for (const ticketId of [firstId, secondId]) {
+      this.ctx.storage.sql.exec(
+        `UPDATE flarelobby_matchmaking_tickets
+         SET status = 'reserved',
+             reserved_candidate_json = ?,
+             reserved_at = ?
+         WHERE ticket_id = ? AND status = 'waiting'`,
+        candidateJson,
+        reservedAt,
+        ticketId,
+      );
+      this.store.incrementPoolRevision();
+      this.store.appendTicketEvent(ticketId, "reserved", reservedAtMs);
+    }
+
+    this.store.ensureMatchIntent(candidate, reservedAtMs);
+
+    return true;
+  }
+
+  public async synchronizeAlarm(): Promise<void> {
+    const nextExpiry = this.ctx.storage.sql
+      .exec<{ nextExpiresAt: number | null }>(
+        `SELECT MIN(expires_at_ms) AS nextExpiresAt
+         FROM flarelobby_matchmaking_tickets
+         WHERE status IN ('creating', 'waiting')`,
+      )
+      .one().nextExpiresAt;
+    const pool = this.store.readPoolRow();
+    const nextSearchAt =
+      pool === undefined
+        ? null
+        : this.getNextSearchAtForWaitingTickets(
+            Date.now(),
+            parseSearchPolicy(pool.searchPolicyJson),
+          );
+    const nextMatchAttemptAt = this.ctx.storage.sql
+      .exec<{ nextAttemptAt: number | null }>(
+        `SELECT MIN(next_attempt_at) AS nextAttemptAt
+         FROM flarelobby_matchmaking_match_intents
+         WHERE status IN ('pending', 'initializing')
+           AND next_attempt_at IS NOT NULL`,
+      )
+      .one().nextAttemptAt;
+    const nextValues = [nextExpiry, nextSearchAt, nextMatchAttemptAt].filter(
+      (value): value is number => value !== null,
+    );
+    const current = await this.ctx.storage.getAlarm();
+
+    if (nextValues.length === 0) {
+      if (current !== null) {
+        await this.ctx.storage.deleteAlarm();
+      }
+      return;
+    }
+
+    const next = Math.min(...nextValues);
+
+    if (current === null || current !== next) {
+      await this.ctx.storage.setAlarm(next);
+    }
+  }
+}
