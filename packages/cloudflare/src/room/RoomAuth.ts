@@ -1,5 +1,5 @@
 import { FlareLobbyError } from "@flarelobby/core";
-import type { Principal, RoomSnapshot } from "@flarelobby/core";
+import type { Principal } from "@flarelobby/core";
 import { verifyGatewayPrincipalEnvelope } from "../security.js";
 import type { GatewayPrincipalEnvelope } from "../security.js";
 import type {
@@ -59,12 +59,7 @@ export async function authenticateParticipant(
   }
 
   const room = readRoomRow();
-
-  if (room === undefined) {
-    throw new FlareLobbyError("CONFLICT", {
-      message: "初期化されていない Room は操作できません。",
-    });
-  }
+  assertInitializedRoom(room);
 
   const participant = readParticipantById(options.participantId);
 
@@ -137,25 +132,14 @@ export function assertWaitingRoom(room: RoomRow): void {
 /**
  * Room が初期化済みであることを確認
  */
-export function assertInitializedRoom(room: RoomRow | undefined): void {
+export function assertInitializedRoom(
+  room: RoomRow | undefined,
+): asserts room is RoomRow {
   if (room === undefined) {
     throw new FlareLobbyError("CONFLICT", {
       message: "初期化されていない Room は操作できません。",
     });
   }
-}
-
-/**
- * スナップショットが存在することを確認して取得
- */
-export function readRequiredSnapshot(
-  readSnapshot: () => RoomSnapshot | null,
-): RoomSnapshot {
-  const snapshot = readSnapshot();
-  if (snapshot === null) {
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-  return snapshot;
 }
 
 /**

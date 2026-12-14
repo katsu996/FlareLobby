@@ -33,7 +33,6 @@ import type { FlareLobbyObservabilityContext } from "./observability.js";
 import { deleteCustomRoomIndex } from "./custom-room-index.js";
 import type { IRoomDurableObject } from "./room/IRoom.js";
 import { executeTransition } from "./room/RoomStateMachine.js";
-import { isValidTimestamp } from "./room/RoomInput.js";
 import type {
   RoomWebSocketAttachment,
   RoomInitializationOptions,
@@ -84,6 +83,7 @@ import {
   normalizeWebSocketError,
 } from "./room/RoomProtocol.js";
 import {
+  isValidTimestamp,
   normalizeInitialization,
   normalizeParticipantJoinOptions,
   normalizeParticipantLeaveOptions,
@@ -100,6 +100,7 @@ import {
   authenticateParticipant,
   authenticateHost,
   assertActiveRoom,
+  assertPlayerRole,
 } from "./room/RoomAuth.js";
 import {
   RoomPersistence,
@@ -119,7 +120,7 @@ export {
   DEFAULT_RESUME_TOKEN_TTL_MS,
 } from "./room-constants.js";
 export type { IRoomDurableObject } from "./room/IRoom.js";
-export * from "./room/RoomTypes.js";
+export type * from "./room/RoomTypes.js";
 export {
   getRoomWebSocketTag,
   getParticipantWebSocketTag,
@@ -190,7 +191,7 @@ export class RoomDurableObject
     });
     this.sockets = new RoomWebSocketHandler(
       {
-        operations: this.operations,
+        operations: this,
         persistence: this.persistence,
         getWebSocketRoomId,
         hasWebSocketProtocol,
@@ -1212,9 +1213,7 @@ export class RoomDurableObject
       });
     }
 
-    if (actor.participant.kind !== "player") {
-      throw new FlareLobbyError("FORBIDDEN");
-    }
+    assertPlayerRole(actor.participant.kind);
 
     if (command.command.length > MAX_GAME_MESSAGE_NAME_LENGTH) {
       throw new FlareLobbyError("INVALID_PAYLOAD");

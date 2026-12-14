@@ -373,14 +373,14 @@ export class MatchPoolDurableObject
   public async settleMatches(
     options: MatchmakingMatchProcessingOptions = {},
   ): Promise<readonly MatchmakingMatchIntent[]> {
-    return this.settlement.processPendingMatches(options);
+    return this.processPendingMatches(options);
   }
 
   /** `processPendingMatches()` の説明的な別名です。 */
   public async processMatchmaking(
     options: MatchmakingMatchProcessingOptions = {},
   ): Promise<readonly MatchmakingMatchIntent[]> {
-    return this.settlement.processPendingMatches(options);
+    return this.processPendingMatches(options);
   }
 
   /** マッチングチケットを作成し、待機状態へ遷移させます。 */
@@ -394,7 +394,7 @@ export class MatchPoolDurableObject
   public async createMatchmakingTicket(
     options: MatchmakingTicketCreationOptions,
   ): Promise<MatchmakingTicketRecord> {
-    return this.queue.createTicket(options);
+    return this.createTicket(options);
   }
 
   /** Ticket ID から SQLite の現在状態を復元します。 */
@@ -443,7 +443,7 @@ export class MatchPoolDurableObject
   public async cancelMatchmakingTicket(
     options: MatchmakingTicketCancellationOptions,
   ): Promise<MatchmakingTicketRecord> {
-    return this.queue.cancelTicket(options);
+    return this.cancelTicket(options);
   }
 
   /**
@@ -553,7 +553,7 @@ export class MatchPoolDurableObject
   public async matchTickets(
     options: MatchmakingTicketMatchOptions,
   ): Promise<readonly [MatchmakingTicketRecord, MatchmakingTicketRecord]> {
-    return this.settlement.matchCandidate(options);
+    return this.matchCandidate(options);
   }
 
   /** 期限到達済みの待機チケットを 1 件期限切れへ遷移させます。 */

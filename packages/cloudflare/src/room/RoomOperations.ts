@@ -37,7 +37,11 @@ import {
   serializeJsonObject,
   parseJsonObject,
 } from "./RoomInput.js";
-import { assertActiveRoom, assertWaitingRoom } from "./RoomAuth.js";
+import {
+  assertActiveRoom,
+  assertPlayerRole,
+  assertWaitingRoom,
+} from "./RoomAuth.js";
 
 /**
  * Room 操作の依存インターフェース。
@@ -108,9 +112,7 @@ export class RoomOperations {
 
     assertWaitingRoom(actor.room);
 
-    if (actor.participant.kind !== "player") {
-      throw new FlareLobbyError("FORBIDDEN");
-    }
+    assertPlayerRole(actor.participant.kind);
 
     this.deps.exec(
       `UPDATE flarelobby_room_participants
@@ -153,9 +155,7 @@ export class RoomOperations {
 
     assertWaitingRoom(actor.room);
 
-    if (actor.participant.kind !== "player") {
-      throw new FlareLobbyError("FORBIDDEN");
-    }
+    assertPlayerRole(actor.participant.kind);
 
     if (
       normalized.teamId !== null &&

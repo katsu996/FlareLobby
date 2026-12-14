@@ -28,8 +28,8 @@ import {
   isRecord,
   isNonEmptyString,
   isPositiveSafeInteger,
+  isValidTimestamp,
 } from "./RoomInput.js";
-import { isValidTimestamp } from "./RoomInput.js";
 
 /** ルーム単位の Hibernation WebSocket を検索するタグです。 */
 export function getRoomWebSocketTag(roomId: string): string {
