@@ -188,8 +188,11 @@ async function waitFor(check, timeoutMs, label) {
 }
 
 function startProcess(command, args, options, logFile) {
+  // pnpm の終了後にも孫プロセスが出力パイプを保持するため、POSIX ではグループごと停止する。
+  const detached = process.platform !== "win32";
   const child = spawn(command, args, {
     ...options,
+    detached,
     env: {
       ...process.env,
       CI: "1",
@@ -201,27 +204,40 @@ function startProcess(command, args, options, logFile) {
   const chunks = [];
   child.stdout?.on("data", (data) => chunks.push(String(data)));
   child.stderr?.on("data", (data) => chunks.push(String(data)));
-  child.on("exit", () => {
+  const handle = {
+    child,
+    chunks,
+    closed: false,
+    kill(signal) {
+      if (handle.closed || !child.pid) return;
+      if (!detached) return child.kill(signal);
+      try {
+        process.kill(-child.pid, signal);
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    },
+  };
+  child.on("close", () => {
+    handle.closed = true;
     try {
       if (logFile) writeFileSync(logFile, redact(chunks.join("")), "utf8");
     } catch {
       // ログ保存の失敗で検証結果を上書きしない。
     }
   });
-  return { child, chunks };
+  return handle;
 }
 
 async function stopProcess(handle, label, timeoutMs = 10_000) {
-  if (!handle) return;
-  const { child } = handle;
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  child.kill("SIGTERM");
+  if (!handle || handle.closed) return;
+  handle.kill("SIGTERM");
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    await delay(100);
+  while (!handle.closed && Date.now() < deadline) await delay(100);
+  if (!handle.closed) {
+    log(`${label} が終了しないため強制停止します。`);
+    handle.kill("SIGKILL");
   }
-  child.kill("SIGKILL");
 }
 
 function cleanupSync() {
@@ -235,7 +251,7 @@ function cleanupSync() {
   }
   try {
     if (workerProcess) {
-      workerProcess.child.kill("SIGKILL");
+      workerProcess.kill("SIGKILL");
       workerProcess = null;
     }
   } catch {
@@ -243,7 +259,7 @@ function cleanupSync() {
   }
   try {
     if (viteProcess) {
-      viteProcess.child.kill("SIGKILL");
+      viteProcess.kill("SIGKILL");
       viteProcess = null;
     }
   } catch {
