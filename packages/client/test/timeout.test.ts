@@ -330,6 +330,38 @@ describe("client timeout", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each([100, null])(
+    "リスナー登録中の abort でも接続を残さない (timeoutMs=%s)",
+    async (timeoutMs) => {
+      FakeWebSocket.autoOpen = false;
+      const controller = new AbortController();
+      const client = createFlareLobbyClient({
+        endpoint: "https://example.test",
+        getAccessToken: () => "token",
+        webSocketFactory: (url) => {
+          class AbortingSocket extends FakeWebSocket {
+            override addEventListener(
+              type: string,
+              listener: EventListener,
+            ): void {
+              super.addEventListener(type, listener);
+              controller.abort();
+            }
+          }
+          return new AbortingSocket(url) as unknown as WebSocket;
+        },
+      });
+      await expect(
+        client.connect("/v1/rooms/room-1/ws", {
+          timeoutMs,
+          signal: controller.signal,
+        }),
+      ).rejects.toMatchObject({ code: "CANCELLED" });
+      expect(FakeWebSocket.instances[0]?.readyState).toBe(3);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
   it("WebSocket 未 open が TIMEOUT になり遅延 open は登録されない", async () => {
     FakeWebSocket.autoOpen = false;
     const client = createFlareLobbyClient({

@@ -87,7 +87,9 @@ export function openWithTimeout<T extends { close(): void }>(
         throwIfAborted(signal);
       },
       track(value) {
-        connection = value;
+        // 差し替えた WebSocket がリスナー登録中に abort / dispose する場合もある。
+        if (settled || dispose.aborted) value.close();
+        else connection = value;
       },
     }).then((value) => {
       if (settled) return;

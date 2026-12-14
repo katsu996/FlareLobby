@@ -34,11 +34,6 @@ export function waitForOpen(
     return openPromise;
   }
 
-  if (signal.aborted) {
-    close();
-    return Promise.reject(new FlareLobbyError("CANCELLED"));
-  }
-
   return new Promise<void>((resolve, reject) => {
     let settled = false;
     const cleanup = (): void => {
@@ -57,10 +52,11 @@ export function waitForOpen(
       settle(() => reject(new FlareLobbyError("CANCELLED")));
     };
 
-    signal.addEventListener("abort", onAbort, { once: true });
     openPromise.then(
       () => settle(resolve),
       (error: FlareLobbyError) => settle(() => reject(error)),
     );
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
   });
 }
