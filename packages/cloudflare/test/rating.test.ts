@@ -164,6 +164,37 @@ describe("D1 レーティング永続化", () => {
     expect(count?.count).toBe(1);
   });
 
+  it("最後の参加者履歴の保存失敗で双方のレートを戻し、同じ結果を再適用できる", async () => {
+    const db = env.FLARE_LOBBY_DB;
+    const pool = createPool();
+    const input = createResultInput("match-rollback", "result-rollback");
+    await getRating(db, pool, input.playerAId);
+    await getRating(db, pool, input.playerBId);
+    await db
+      .prepare(`CREATE TRIGGER fail_second_participant
+      BEFORE INSERT ON flarelobby_rating_match_participants
+      WHEN NEW.match_id = 'match-rollback' AND NEW.slot = 'B'
+      BEGIN SELECT RAISE(ABORT, 'test write failure'); END`)
+      .run();
+    try {
+      await expect(registerMatchResult(db, pool, input)).rejects.toMatchObject({
+        code: "CONNECTION_FAILED",
+      });
+      for (const playerId of [input.playerAId, input.playerBId]) {
+        expect(await readStoredRating(pool, playerId)).toEqual({
+          value: 1_500,
+          version: 0,
+        });
+      }
+    } finally {
+      await db.prepare("DROP TRIGGER fail_second_participant").run();
+    }
+    const retry = await registerMatchResult(db, pool, input);
+    expect(retry.applied).toBe(true);
+    expect(retry.match.participants.map((p) => p.versionAfter)).toEqual([1, 1]);
+    expect((await registerMatchResult(db, pool, input)).applied).toBe(false);
+  });
+
   it("引き分けを処理し、Pool と Season ごとに初期値を分離する", async () => {
     const label = crypto.randomUUID();
     const pool = createPool(label);

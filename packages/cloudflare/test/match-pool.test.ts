@@ -2106,6 +2106,34 @@ describe("Match Pool Durable Object", () => {
 });
 
 describe("MatchPool 破損データの処理", () => {
+  it.each(["{", "{}"])(
+    "作成結果の保存データが壊れていても再送で別チケットを作らない (%s)",
+    async (garbage) => {
+      const { stub } = await createInitializedPool();
+      const gatewayPrincipal = await createGatewayPrincipal(
+        crypto.randomUUID(),
+      );
+      const request = createTicketOptions(gatewayPrincipal);
+      const ticket = await stub.createTicket(request);
+      await stub.cancelTicket({ gatewayPrincipal, ticketId: ticket.id });
+      const before = await stub.getSnapshot();
+      await runInDurableObject(stub, (_instance, state) => {
+        state.storage.sql.exec(
+          "UPDATE flarelobby_matchmaking_processed_commands SET result_json = ? WHERE request_id = ?",
+          garbage,
+          request.requestId,
+        );
+      });
+      expect(
+        await captureErrorCode(stub, (instance) =>
+          instance.createTicket(request),
+        ),
+      ).toBe("CONNECTION_FAILED");
+      expect(await stub.getSnapshot()).toEqual(before);
+      expect((await stub.getTicket(ticket.id))?.status).toBe("cancelled");
+    },
+  );
+
   it("壊れた構成員 JSON のチケット読取は失敗する", async () => {
     const { pool, stub } = await createInitializedPool();
     const principal = await createGatewayPrincipal(

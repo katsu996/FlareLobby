@@ -133,12 +133,10 @@ export class RawJsonEventConnectionImpl implements RawJsonEventConnection {
     if (this.messageListeners.size === 0) {
       // 接続直後の購読開始までの間に届いたメッセージは、リスナー登録時に
       // 一括で配信できるよう上限付きで保持します。
-      /* v8 ignore start -- 購読開始前の受信は即時購読で起きないため、保持系は未使用の防御です。 */
       this.queuedMessages.push(value);
       if (this.queuedMessages.length > MAX_QUEUED_MESSAGES) {
         this.queuedMessages.shift();
       }
-      /* v8 ignore stop */
       return;
     }
 

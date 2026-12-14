@@ -482,7 +482,7 @@ describe("Matchmaking match settlement", () => {
     ]);
   });
 
-  it("一時的な Room 競合から再生成後の成立処理を再開する", async () => {
+  async function reserveWithRoomConflict() {
     const pool = createPool();
     const { stub } = await createInitializedPool(pool, {
       searchPolicy: createNarrowSearchPolicy(),
@@ -518,11 +518,122 @@ describe("Matchmaking match settlement", () => {
       throw new Error("再試行予定の成立意図がありません。");
     }
 
+    return {
+      stub,
+      first,
+      second,
+      firstPrincipal,
+      candidate,
+      roomId,
+      pending,
+      retryAt: pending.nextAttemptAt,
+    };
+  }
+
+  it("予約の再送や未初期化 Room への成立要求では予約を維持し、初期化後だけ一度成立する", async () => {
+    const { stub, first, second, firstPrincipal, candidate, roomId, pending } =
+      await reserveWithRoomConflict();
+    const result = {
+      candidate,
+      matchId: pending.matchId,
+      room: pending.room,
+      createdAt: new Date().toISOString(),
+    };
+    await runInDurableObject(
+      stub,
+      async (instance: MatchPoolDurableObject, state) => {
+        // 自動再試行と手動の成立要求を競合させない。
+        state.storage.sql.exec(
+          "UPDATE flarelobby_matchmaking_match_intents SET next_attempt_at = ? WHERE match_id = ?",
+          Date.now() + 60_000,
+          pending.matchId,
+        );
+        await expect(instance.matchCandidate({ result })).rejects.toMatchObject(
+          { code: "CONFLICT" },
+        );
+        const replay = await instance.reserveCandidate({ candidate });
+        expect(replay.map((ticket) => ticket.status)).toEqual([
+          "reserved",
+          "reserved",
+        ]);
+        expect(
+          (await instance.getMatchIntent(candidate.id))?.attemptCount,
+        ).toBe(1);
+      },
+    );
+    await removeRoomState(roomId);
+    await runInDurableObject(stub, async (instance: MatchPoolDurableObject) => {
+      await expect(instance.matchCandidate({ result })).rejects.toMatchObject({
+        code: "CONFLICT",
+      });
+    });
+    await env.FLARE_LOBBY_ROOMS.getByName(roomId).initialize(
+      createMatchRoomInitialization(pending, [
+        first.player.id,
+        second.player.id,
+      ]),
+    );
+    const matched = await stub.matchTickets({ result });
+    expect(matched.map((ticket) => ticket.status)).toEqual([
+      "matched",
+      "matched",
+    ]);
+    expect(await stub.matchCandidate({ result })).toEqual(matched);
+    expect(await stub.getMatchIntent(candidate.id)).toMatchObject({
+      status: "matched",
+      nextAttemptAt: null,
+      result,
+    });
+    const events = await stub.getTicketEvents({
+      gatewayPrincipal: firstPrincipal,
+      ticketId: first.id,
+    });
+    expect(events.map((event) => event.type)).toEqual([
+      "creating",
+      "waiting",
+      "reserved",
+      "matched",
+    ]);
+    expect((await stub.getSnapshot())?.activeCount).toBe(0);
+  });
+
+  it("旧データの予約済みチケットだけから成立意図を復元し、再実行で重複させない", async () => {
+    const { stub, candidate, roomId, pending } =
+      await reserveWithRoomConflict();
+    await removeRoomState(roomId);
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        "DELETE FROM flarelobby_matchmaking_match_intents WHERE candidate_id = ?",
+        candidate.id,
+      );
+    });
+    await evictDurableObject(stub);
+    expect(await stub.getMatchIntent(candidate.id)).toBeNull();
+    const restored = await stub.processPendingMatches();
+    expect(restored).toEqual([
+      expect.objectContaining({
+        matchId: pending.matchId,
+        room: pending.room,
+        status: "matched",
+      }),
+    ]);
+    expect(await stub.processPendingMatches()).toEqual([]);
+    for (const id of candidate.ticketIds) {
+      expect(await stub.getTicket(id)).toMatchObject({
+        status: "matched",
+        result: restored[0]!.result,
+      });
+    }
+  });
+
+  it("一時的な Room 競合から再生成後の成立処理を再開する", async () => {
+    const { stub, first, second, candidate, roomId, pending, retryAt } =
+      await reserveWithRoomConflict();
     await removeRoomState(roomId);
     await evictDurableObject(stub);
     const firstCurrent = await stub.getTicket(first.id);
     const secondCurrent = await stub.getTicket(second.id);
-    if (firstCurrent === null || secondCurrent === null || pending === null) {
+    if (firstCurrent === null || secondCurrent === null) {
       throw new Error("再試行に必要な状態を取得できません。");
     }
 
@@ -533,7 +644,7 @@ describe("Matchmaking match settlement", () => {
       ]),
     );
     const processed = await stub.processPendingMatches({
-      now: pending.nextAttemptAt + 1,
+      now: retryAt + 1,
     });
     const intent = await stub.getMatchIntent(candidate.id);
 

@@ -260,6 +260,59 @@ describe("Room Durable Object の永続状態とライフサイクル", () => {
     await expect(room.listScheduledOperations()).resolves.toEqual([]);
   });
 
+  it("公開一覧の削除に失敗したら終了済み Room を保持し、再試行で両方を削除する", async () => {
+    const db = env.FLARE_LOBBY_DB;
+    const roomId = `room-delete-retry-${crypto.randomUUID()}`;
+    const room = env.FLARE_LOBBY_ROOMS.getByName(roomId);
+    const options = createRoomOptions(roomId, { finishedRoomRetentionMs: 0 });
+    await room.initialize({
+      ...options,
+      room: { ...options.room, visibility: "public" },
+    });
+    await room.transition(
+      "finished",
+      new Date(Date.now() - 1_000).toISOString(),
+    );
+    const index = db
+      .prepare(
+        "SELECT room_id FROM flarelobby_custom_room_index WHERE room_id = ?",
+      )
+      .bind(roomId);
+    await db
+      .prepare(`CREATE TRIGGER fail_room_delete
+      BEFORE DELETE ON flarelobby_custom_room_index
+      WHEN OLD.room_id LIKE 'room-delete-retry-%'
+      BEGIN SELECT RAISE(ABORT, 'test index failure'); END`)
+      .run();
+    try {
+      const now = Date.now();
+      const alarm = await runInDurableObject(
+        room,
+        async (instance: RoomDurableObject, state) => {
+          await instance.alarm();
+          return state.storage.getAlarm();
+        },
+      );
+      expect(alarm).toBeGreaterThan(now);
+      expect((await room.getSnapshot())?.state.status).toBe("finished");
+      expect(await index.first()).toEqual({ room_id: roomId });
+    } finally {
+      await db.prepare("DROP TRIGGER fail_room_delete").run();
+    }
+    await runInDurableObject(
+      room,
+      async (instance: RoomDurableObject, state) => {
+        state.storage.sql.exec(
+          "UPDATE flarelobby_room_scheduled_operations SET due_at = 0 WHERE kind = 'room_retention'",
+        );
+        await instance.alarm();
+        expect(await state.storage.getAlarm()).toBeNull();
+      },
+    );
+    expect(await room.getSnapshot()).toBeNull();
+    expect(await index.first()).toBeNull();
+  });
+
   it("処理済みコマンドを SQLite に保存し、同じ requestId の再送を返す", async () => {
     const roomId = `room-command-${crypto.randomUUID()}`;
     const room = env.FLARE_LOBBY_ROOMS.getByName(roomId);
@@ -2315,6 +2368,39 @@ describe("Room Durable Object の期限処理と保存データの検証", () =>
     expect(await room.listScheduledOperations()).toEqual([]);
     expect((await room.getSnapshot())?.state.status).toBe("waiting");
     expect(await room.getNextAlarm()).toBeNull();
+  });
+
+  it("切断猶予より早い Alarm では参加者を削除せず、元の期限に再予約する", async () => {
+    const roomId = `room-early-alarm-${crypto.randomUUID()}`;
+    const room = env.FLARE_LOBBY_ROOMS.getByName(roomId);
+    await room.initialize(
+      createRoomOptions(roomId, { disconnectGracePeriodMs: 60_000 }),
+    );
+    await room.disconnect({
+      gatewayPrincipal: await createGatewayPrincipal(
+        "principal-early",
+        "player-host",
+      ),
+      participantId: "participant-host",
+    });
+    const before = await room.getSnapshot();
+    const [operation] = await room.listScheduledOperations();
+    expect(operation).toBeDefined();
+    const alarm = await runInDurableObject(
+      room,
+      async (instance: RoomDurableObject, state) => {
+        state.storage.sql.exec(
+          "UPDATE flarelobby_room_scheduled_operations SET due_at = ? WHERE operation_id = ?",
+          Date.now() - 1,
+          operation!.id,
+        );
+        await instance.alarm();
+        return state.storage.getAlarm();
+      },
+    );
+    expect(alarm).toBe(operation!.dueAt);
+    expect(await room.listScheduledOperations()).toEqual([operation]);
+    expect(await room.getSnapshot()).toEqual(before);
   });
 
   it("切断猶予の期限処理を Room 状態別に検証する", async () => {
