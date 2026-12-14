@@ -231,19 +231,10 @@ describe("Room 追加の分岐", () => {
     const unknownResult = await runInDurableObject(
       stub,
       (instance: RoomDurableObject) =>
-        (
-          instance as unknown as {
-            processCustomRoomIndexOperation(op: {
-              operationId: string;
-              dueAt: number;
-              kind: string;
-              payloadJson: string;
-            }): Promise<boolean>;
-          }
-        ).processCustomRoomIndexOperation({
+        instance["indexSync"].processCustomRoomIndexOperation({
           operationId: "unknown-kind-operation",
           dueAt,
-          kind: "bogus_kind",
+          kind: "bogus_kind" as never,
           payloadJson: "{}",
         }),
     );
@@ -400,14 +391,7 @@ describe("Room 追加の分岐", () => {
     const resumed = await runInDurableObject(
       stub,
       async (instance: RoomDurableObject) =>
-        (
-          instance as unknown as {
-            readResumeEvents(
-              lastRevision: number | null,
-              currentRevision: number,
-            ): { readonly useSnapshot: boolean };
-          }
-        ).readResumeEvents(0, 1),
+        instance["persistence"].readResumeEvents(0, 1),
     );
     expect(resumed.useSnapshot).toBe(true);
 
@@ -422,14 +406,7 @@ describe("Room 追加の分岐", () => {
     const resumedKind = await runInDurableObject(
       stub,
       async (instance: RoomDurableObject) =>
-        (
-          instance as unknown as {
-            readResumeEvents(
-              lastRevision: number | null,
-              currentRevision: number,
-            ): { readonly useSnapshot: boolean };
-          }
-        ).readResumeEvents(0, 1),
+        instance["persistence"].readResumeEvents(0, 1),
     );
     expect(resumedKind.useSnapshot).toBe(true);
   });
@@ -551,11 +528,7 @@ describe("Room 追加の分岐", () => {
     const result = await runInDurableObject(
       stub,
       async (instance: RoomDurableObject) => {
-        const room = await (
-          instance as unknown as {
-            readRoomRow(): Record<string, unknown>;
-          }
-        ).readRoomRow();
+        const room = await instance["persistence"].readRoomRow();
         return (
           instance as unknown as {
             expireDisconnectedParticipant(
@@ -635,11 +608,7 @@ describe("Room 追加の分岐", () => {
 
     // 設定が壊れていても一覧同期の呼び出し自体は成功扱いになる。
     await runInDurableObject(stub, async (instance: RoomDurableObject) => {
-      await (
-        instance as unknown as {
-          enqueueCustomRoomIndexSync(): Promise<void>;
-        }
-      ).enqueueCustomRoomIndexSync();
+      await instance["indexSync"].enqueueCustomRoomIndexSync();
     });
   });
 });

@@ -1,36 +1,32 @@
+import type { RoomOperations } from "./RoomOperations.js";
+import type { RoomPersistence } from "./RoomPersistence.js";
 import { FlareLobbyError, PROTOCOL_VERSION } from "@flarelobby/core";
 import type {
   ClientCommandEnvelope,
-  JsonObject,
   JsonValue,
   ProtocolMessage,
-  RoomSnapshot,
-  ServerEventEnvelope,
   ServerSuccessEnvelope,
   Timestamp,
 } from "@flarelobby/core";
-import type {
-  RoomWebSocketAttachment,
-  RoomConnectionRow,
-  RoomRow,
-  ParticipantRow,
-  NormalizedOperationRequest,
-  RoomSetReadyOptions,
-  RoomSelectTeamOptions,
-  RoomUpdateSettingsOptions,
-  RoomTransferHostOptions,
-  RoomKickOptions,
-  RoomStartMatchOptions,
-  RoomCloseOptions,
-} from "../room.js";
-import type { RateLimitDurableObject } from "../durable-objects.js";
 import {
-  ROOM_WEBSOCKET_ATTACHMENT_VERSION,
-  DEFAULT_WEBSOCKET_MESSAGE_BYTES,
-  DEFAULT_WEBSOCKET_MESSAGE_LIMIT,
-  ROOM_WEBSOCKET_MESSAGE_BYTES_HEADER,
-  ROOM_WEBSOCKET_MESSAGE_LIMIT_HEADER,
+  createGatewayPrincipalEnvelope,
+  createErrorResponse,
   FLARE_LOBBY_WEBSOCKET_PROTOCOL,
+  issueResumeToken,
+  readWebSocketJoinToken,
+  validateWebSocketCommand,
+  verifyWebSocketRoomToken,
+} from "../security.js";
+import type { GatewayPrincipalEnvelope } from "../security.js";
+import {
+  createObservabilitySink,
+  FLARE_LOBBY_OPERATION_HEADER,
+  observeHttpOperation,
+  readObservabilityContext,
+} from "../observability.js";
+import type { RateLimitDurableObject } from "../durable-objects.js";
+import type { RoomWebSocketAttachment, RoomRow } from "./RoomTypes.js";
+import {
   ROOM_SET_READY_COMMAND,
   ROOM_SELECT_TEAM_COMMAND,
   ROOM_UPDATE_SETTINGS_COMMAND,
@@ -38,237 +34,85 @@ import {
   ROOM_KICK_COMMAND,
   ROOM_START_MATCH_COMMAND,
   ROOM_CLOSE_COMMAND,
-} from "../room.js";
-import { readPositiveHeader } from "../room.js";
+  ROOM_WEBSOCKET_ATTACHMENT_VERSION,
+  DEFAULT_WEBSOCKET_MESSAGE_BYTES,
+  DEFAULT_WEBSOCKET_MESSAGE_LIMIT,
+  ROOM_WEBSOCKET_MESSAGE_BYTES_HEADER,
+  ROOM_WEBSOCKET_MESSAGE_LIMIT_HEADER,
+} from "./RoomConstants.js";
 import {
-  createGatewayPrincipalEnvelope,
-  createErrorResponse,
-} from "../security.js";
-import type {
-  GatewayPrincipalEnvelope,
-  FlareLobbyRoomParticipantRole,
-  FlareLobbyRoomTokenClaims,
-} from "../security.js";
-import type { FlareLobbyObservabilityContext } from "../observability.js";
-import {
-  createObservabilitySink,
-  FLARE_LOBBY_OPERATION_HEADER,
-  observeHttpOperation,
-  readObservabilityContext,
-} from "../observability.js";
+  getWebSocketRoomId,
+  hasWebSocketProtocol,
+  readPositiveHeader,
+  createWebSocketTags,
+  readWebSocketAttachment,
+  createRoomSnapshotEvent,
+  readLastRevision,
+  scopeWebSocketRequestId,
+  requireJsonObject,
+  optionalString,
+  closeWebSocketSafely,
+  normalizeWebSocketError,
+} from "./RoomProtocol.js";
+import { isNonEmptyString } from "./RoomInput.js";
 
 /**
  * Room WebSocket ハンドラの依存インターフェース。
  * 実際の Durable Object から必要な機能を抽象化し、テスタビリティを確保。
  */
 export interface RoomWebSocketDependencies {
-  /** Durable Object コンテキスト */
+  readonly operations: Pick<
+    RoomOperations,
+    | "setReady"
+    | "selectTeam"
+    | "updateSettings"
+    | "transferHost"
+    | "kick"
+    | "startMatch"
+    | "close"
+  >;
+  readonly persistence: Pick<
+    RoomPersistence,
+    | "readRoomRow"
+    | "readParticipantById"
+    | "readRoomConnection"
+    | "synchronizeAlarm"
+    | "cancelDisconnectOperation"
+    | "readSnapshot"
+    | "storeWebSocketConnection"
+    | "readResumeEvents"
+    | "markWebSocketDisconnected"
+  >;
   readonly ctx: DurableObjectState;
-  /** Room 行を読み取る */
-  readRoomRow(): RoomRow | undefined;
-  /** 参加者行を読み取る */
-  readParticipantById(participantId: string): ParticipantRow | undefined;
-  /** スナップショットを読み取る */
-  readSnapshot(): RoomSnapshot | null;
-  /** 必須スナップショットを読み取る（存在しない場合は例外） */
-  readRequiredSnapshot(): RoomSnapshot;
-  /** 接続行を読み取る */
-  readRoomConnection(resumeId: string): RoomConnectionRow | undefined;
-  /** 処理済みコマンドを読み取る */
-  readProcessedCommand(requestId: string): NormalizedOperationRequest | null;
-  /** 処理済みコマンドを記録する */
-  recordProcessedCommand(requestId: string, result: RoomSnapshot): void;
-  /** SQL 実行 */
-  exec(sql: string, ...args: unknown[]): void;
-  /** Alarm 同期 */
-  synchronizeAlarm(): Promise<void>;
-  /** 次回 Alarm 取得 */
-  getNextAlarm(): Promise<number | null>;
-  /** 接続を保存 */
-  storeWebSocketConnection(
-    attachment: RoomWebSocketAttachment,
-    resumeTokenExpiresAt: number,
-    isResume: boolean,
-  ): void;
-  /** 切断済みマーク */
-  markWebSocketDisconnected(attachment: RoomWebSocketAttachment): Promise<void>;
-  /** 参加者切断をスケジュール */
-  scheduleParticipantDisconnect(
-    participantId: string,
-    disconnectedAt: Timestamp,
-  ): Promise<void>;
-  /** 参加者の切断期限切れ処理 */
+  getWebSocketRoomId: typeof getWebSocketRoomId;
+  hasWebSocketProtocol: typeof hasWebSocketProtocol;
+  readWebSocketJoinToken: typeof readWebSocketJoinToken;
+  verifyWebSocketRoomToken: typeof verifyWebSocketRoomToken;
+  readLastRevision: typeof readLastRevision;
   expireDisconnectedParticipant(
-    room: RoomRow,
+    room: RoomRow | undefined,
     participantId: string,
     disconnectedAt: Timestamp,
   ): "removed" | "deferred" | "noop";
-  /** 切断操作をキャンセル */
-  cancelDisconnectOperation(participantId: string): void;
-  /** スナップショットイベント作成 */
-  createRoomSnapshotEvent(
-    snapshot: RoomSnapshot,
-    resume?: {
-      readonly resumeToken: string;
-      readonly resumeTokenExpiresAt: number;
-      readonly participantId: string;
-      readonly role: FlareLobbyRoomParticipantRole;
-      readonly resumed: boolean;
-    },
-  ): ServerEventEnvelope;
-  /** ルームスナップショットをブロードキャスト */
-  broadcastRoomSnapshot(snapshot: RoomSnapshot): void;
-  /** プロトコルメッセージをブロードキャスト */
-  broadcastProtocolMessage(message: ProtocolMessage): void;
-  /** ゲームメッセージをブロードキャスト */
-  broadcastGameMessage(
-    attachment: RoomWebSocketAttachment,
-    command: ClientCommandEnvelope,
-  ): void;
-  /** ルームイベントを記録 */
-  recordRoomEvent(event: ServerEventEnvelope): void;
-  /** 再開イベントを読み取る */
-  readResumeEvents(
-    lastRevision: number | null,
-    currentRevision: number,
-  ): {
-    readonly useSnapshot: boolean;
-    readonly events: readonly ProtocolMessage[];
-  };
-  /** 参加者操作を実行 */
-  setReady(options: RoomSetReadyOptions): Promise<RoomSnapshot>;
-  selectTeam(options: RoomSelectTeamOptions): Promise<RoomSnapshot>;
-  updateSettings(options: RoomUpdateSettingsOptions): Promise<RoomSnapshot>;
-  transferHost(options: RoomTransferHostOptions): Promise<RoomSnapshot>;
-  kick(options: RoomKickOptions): Promise<RoomSnapshot>;
-  startMatch(options: RoomStartMatchOptions): Promise<RoomSnapshot>;
-  close(options: RoomCloseOptions): Promise<RoomSnapshot>;
-  /** リクエストIDをスコープ付け */
-  scopeWebSocketRequestId(
-    principalId: string,
-    requestId: string | undefined,
-  ): string;
-  /** 再開トークンを発行 */
-  issueResumeToken(
-    secret: string,
-    params: {
-      readonly principal: { readonly id: string; readonly playerId: string };
-      readonly roomId: string;
-      readonly role: FlareLobbyRoomParticipantRole;
-      readonly participantId: string;
-      readonly expiresAt: number;
-      readonly now: number;
-      readonly nonce: string;
-    },
-  ): Promise<
-    { ok: true; value: string } | { ok: false; error: FlareLobbyError }
-  >;
-  /** 参加者参加処理 */
-  joinParticipant(
-    room: RoomRow,
-    participant: ParticipantRow,
-    role: FlareLobbyRoomParticipantRole,
-    attachment: RoomWebSocketAttachment,
-    isResume: boolean,
-    context: FlareLobbyObservabilityContext,
-  ): Promise<RoomSnapshot>;
-  /** 再開トークンを読み取る */
-  readWebSocketJoinToken(
-    request: Request,
-  ): { ok: true; value: string } | { ok: false; error: FlareLobbyError };
-  /** WebSocket 接続情報を読み取る */
-  readWebSocketAttachment(webSocket: WebSocket): RoomWebSocketAttachment | null;
-  /** WebSocket タグを作成 */
-  createWebSocketTags(attachment: RoomWebSocketAttachment): string[];
-  /** ルーム ID を WebSocket から取得 */
-  getWebSocketRoomId(request: Request): string | null;
-  /** WebSocket プロトコルを確認 */
-  hasWebSocketProtocol(request: Request): boolean;
-  /** 最後のリビジョンを読み取る */
-  readLastRevision(
-    request: Request,
-  ): { ok: true; value: number } | { ok: false; error: FlareLobbyError };
-  /** 再開トークンを検証 */
-  verifyWebSocketRoomToken(
-    secret: string,
-    token: string,
-    options: { readonly roomId: string },
-  ): Promise<
-    | { ok: true; value: FlareLobbyRoomTokenClaims }
-    | { ok: false; error: FlareLobbyError }
-  >;
-  /** WebSocket コマンドを検証 */
-  validateWebSocketCommand(
-    message: string | ArrayBuffer,
-    maxBytes: number,
-  ):
-    | { ok: true; value: ClientCommandEnvelope }
-    | { ok: false; error: FlareLobbyError };
-  /** WebSocket メッセージ失敗を送信 */
-  sendWebSocketFailure(webSocket: WebSocket, error: FlareLobbyError): void;
-  /** プロトコルメッセージを送信 */
+  issueResumeToken: typeof issueResumeToken;
+  createWebSocketTags: typeof createWebSocketTags;
+  createRoomSnapshotEvent: typeof createRoomSnapshotEvent;
   sendProtocolMessage(webSocket: WebSocket, message: ProtocolMessage): boolean;
-  /** プロトコルメッセージをエンコード */
-  encodeProtocolMessage(
-    message: ProtocolMessage,
-  ): { ok: true; value: string } | { ok: false; error: FlareLobbyError };
-  /** WebSocket エラーを正規化 */
-  normalizeWebSocketError(error: unknown, requestId?: string): FlareLobbyError;
-  /** WebSocket を安全に閉じる */
-  closeWebSocketSafely(
-    webSocket: WebSocket,
-    code: number,
-    reason: string,
-  ): void;
-  /** JSON オブジェクトを要求 */
-  requireJsonObject(value: unknown): JsonObject;
-  /** オプション文字列を取得 */
-  optionalString(value: unknown): string | undefined;
-  /** 非空文字列判定 */
-  isNonEmptyString(value: unknown): value is string;
-  /** 正の安全整数判定 */
-  isPositiveSafeInteger(value: unknown): value is number;
-  /** 有効なタイムスタンプ判定 */
-  isValidTimestamp(value: string): boolean;
-  /** ルーム参加者役割判定 */
-  isRoomParticipantRole(value: unknown): value is FlareLobbyRoomParticipantRole;
-  /** レコード判定 */
-  isRecord(value: unknown): value is Record<string, unknown>;
-  /** 深く凍結 */
-  deepFreeze<T>(value: T): T;
-  /** リビジョンを増加 */
-  incrementRevision(revision: number): void;
-  /** スケジュール操作をキャンセル */
-  cancelScheduledOperation(operationId: string): Promise<boolean>;
-  /** 操作結果を復元 */
-  restoreOperationResult(
-    request: NormalizedOperationRequest,
-    command: string,
-  ): RoomSnapshot | null;
-  /** 操作結果を保存 */
-  storeOperationResult(
-    request: NormalizedOperationRequest,
-    command: string,
-    result: RoomSnapshot,
-  ): RoomSnapshot;
-  /** 派生インデックス同期をキューイング */
-  enqueueCustomRoomIndexSync(): Promise<void>;
-  /** 切断猶予期間を取得 */
-  getDisconnectGracePeriodMs(): number;
-  /** 再開トークン TTL を取得 */
-  getResumeTokenTtlMs(): number;
-  /** イベント履歴制限を取得 */
-  getEventHistoryLimit(): number;
-  /** 処理済みコマンド保持期間を取得 */
-  getProcessedCommandRetentionMs(): number;
-  /** 最小プレイヤー数を取得 */
-  getMinimumPlayers(): number;
-  /** 全プレイヤー準備完了要求を取得 */
-  getRequireAllPlayersReady(): number;
-  /** 最大プレイヤー数を取得 */
-  getMaxPlayers(): number;
-  /** 最大観戦者数を取得 */
-  getMaxSpectators(): number;
+  normalizeWebSocketError: typeof normalizeWebSocketError;
+  readWebSocketAttachment: typeof readWebSocketAttachment;
+  closeWebSocketSafely: typeof closeWebSocketSafely;
+  validateWebSocketCommand: typeof validateWebSocketCommand;
+  sendWebSocketFailure(webSocket: WebSocket, error: FlareLobbyError): void;
+  scopeWebSocketRequestId: typeof scopeWebSocketRequestId;
+  requireJsonObject: typeof requireJsonObject;
+  isNonEmptyString: typeof isNonEmptyString;
+  optionalString: typeof optionalString;
+  dispatchGameMessage(
+    attachment: RoomWebSocketAttachment,
+    gatewayPrincipal: GatewayPrincipalEnvelope,
+    command: ClientCommandEnvelope,
+    requestId: string,
+  ): Promise<JsonValue>;
 }
 
 /**
@@ -338,7 +182,7 @@ export class RoomWebSocketHandler {
       let connectionAttachment: RoomWebSocketAttachment | undefined;
 
       try {
-        const room = this.deps.readRoomRow();
+        const room = this.deps.persistence.readRoomRow();
 
         if (room === undefined || room.roomId !== roomId) {
           return createErrorResponse(new FlareLobbyError("FORBIDDEN"));
@@ -348,7 +192,7 @@ export class RoomWebSocketHandler {
           return createErrorResponse(new FlareLobbyError("ROOM_FINISHED"));
         }
 
-        const participant = this.deps.readParticipantById(
+        const participant = this.deps.persistence.readParticipantById(
           claims.value.participantId,
         );
 
@@ -365,7 +209,9 @@ export class RoomWebSocketHandler {
         let resumeId = crypto.randomUUID();
 
         if (isResume) {
-          const connection = this.deps.readRoomConnection(claims.value.nonce);
+          const connection = this.deps.persistence.readRoomConnection(
+            claims.value.nonce,
+          );
 
           if (
             connection === undefined ||
@@ -384,20 +230,22 @@ export class RoomWebSocketHandler {
 
           if (
             !Number.isFinite(disconnectedAt) ||
-            disconnectedAt + this.deps.getDisconnectGracePeriodMs() < Date.now()
+            disconnectedAt + room.disconnectGracePeriodMs < Date.now()
           ) {
             this.deps.expireDisconnectedParticipant(
               room,
               participant.participantId,
               connection.disconnectedAt,
             );
-            await this.deps.synchronizeAlarm();
+            await this.deps.persistence.synchronizeAlarm();
             return createErrorResponse(new FlareLobbyError("FORBIDDEN"));
           }
 
           resumeId = connection.resumeId;
           resumeTokenExpiresAt = connection.resumeTokenExpiresAt;
-          this.deps.cancelDisconnectOperation(participant.participantId);
+          this.deps.persistence.cancelDisconnectOperation(
+            participant.participantId,
+          );
         }
 
         const connectedAt = new Date().toISOString();
@@ -405,8 +253,7 @@ export class RoomWebSocketHandler {
 
         if (!isResume) {
           const resumeTokenNow = Date.now();
-          resumeTokenExpiresAt =
-            resumeTokenNow + this.deps.getResumeTokenTtlMs();
+          resumeTokenExpiresAt = resumeTokenNow + room.resumeTokenTtlMs;
           const issuedResumeToken = await this.deps.issueResumeToken(
             this.env.FLARE_LOBBY_TOKEN_SECRET,
             {
@@ -430,7 +277,7 @@ export class RoomWebSocketHandler {
           resumeToken = issuedResumeToken.value;
         }
 
-        const snapshot = this.deps.readSnapshot();
+        const snapshot = this.deps.persistence.readSnapshot();
 
         if (snapshot === null) {
           return createErrorResponse(new FlareLobbyError("CONNECTION_FAILED"));
@@ -462,7 +309,7 @@ export class RoomWebSocketHandler {
         const server = pair[1];
 
         server.serializeAttachment(connectionAttachment);
-        this.deps.storeWebSocketConnection(
+        this.deps.persistence.storeWebSocketConnection(
           connectionAttachment,
           resumeTokenExpiresAt,
           claims.value.purpose === "resume",
@@ -473,7 +320,10 @@ export class RoomWebSocketHandler {
         );
 
         const replay = isResume
-          ? this.deps.readResumeEvents(lastRevision.value, snapshot.revision)
+          ? this.deps.persistence.readResumeEvents(
+              lastRevision.value,
+              snapshot.revision,
+            )
           : null;
         const messages =
           replay === null || replay.useSnapshot
@@ -512,7 +362,9 @@ export class RoomWebSocketHandler {
             this.deps.sendProtocolMessage(server, message),
           )
         ) {
-          await this.deps.markWebSocketDisconnected(connectionAttachment);
+          await this.deps.persistence.markWebSocketDisconnected(
+            connectionAttachment,
+          );
           try {
             server.close(1011, "接続を初期化できませんでした。");
           } catch {
@@ -530,7 +382,9 @@ export class RoomWebSocketHandler {
       } catch (error) {
         if (connectionAttachment !== undefined) {
           try {
-            await this.deps.markWebSocketDisconnected(connectionAttachment);
+            await this.deps.persistence.markWebSocketDisconnected(
+              connectionAttachment,
+            );
           } catch {
             // 接続行の後始末に失敗しても、公開エラーへ内部情報を含めません。
           }
@@ -656,7 +510,7 @@ export class RoomWebSocketHandler {
       const attachment = this.deps.readWebSocketAttachment(webSocket);
 
       if (attachment !== null) {
-        await this.deps.markWebSocketDisconnected(attachment);
+        await this.deps.persistence.markWebSocketDisconnected(attachment);
       }
     });
   }
@@ -672,7 +526,7 @@ export class RoomWebSocketHandler {
       const attachment = this.deps.readWebSocketAttachment(webSocket);
 
       if (attachment !== null) {
-        await this.deps.markWebSocketDisconnected(attachment);
+        await this.deps.persistence.markWebSocketDisconnected(attachment);
       }
     });
   }
@@ -704,7 +558,7 @@ export class RoomWebSocketHandler {
           throw new FlareLobbyError("INVALID_PAYLOAD");
         }
 
-        return (await this.deps.setReady({
+        return (await this.deps.operations.setReady({
           ...common,
           ready: payload["ready"],
         })) as unknown as JsonValue;
@@ -717,7 +571,7 @@ export class RoomWebSocketHandler {
           throw new FlareLobbyError("INVALID_PAYLOAD");
         }
 
-        return (await this.deps.selectTeam({
+        return (await this.deps.operations.selectTeam({
           ...common,
           teamId: teamId === null ? null : teamId,
         })) as unknown as JsonValue;
@@ -725,7 +579,7 @@ export class RoomWebSocketHandler {
       case ROOM_UPDATE_SETTINGS_COMMAND: {
         const payload = this.deps.requireJsonObject(command.payload);
 
-        return (await this.deps.updateSettings({
+        return (await this.deps.operations.updateSettings({
           ...common,
           settings: this.deps.requireJsonObject(payload["settings"]),
         })) as unknown as JsonValue;
@@ -737,7 +591,7 @@ export class RoomWebSocketHandler {
           throw new FlareLobbyError("INVALID_PAYLOAD");
         }
 
-        return (await this.deps.transferHost({
+        return (await this.deps.operations.transferHost({
           ...common,
           targetParticipantId: payload["targetParticipantId"],
         })) as unknown as JsonValue;
@@ -752,7 +606,7 @@ export class RoomWebSocketHandler {
         );
         const reason = this.deps.optionalString(payload["reason"]);
 
-        return (await this.deps.kick({
+        return (await this.deps.operations.kick({
           ...common,
           ...(targetParticipantId === undefined ? {} : { targetParticipantId }),
           ...(targetPlayerId === undefined ? {} : { targetPlayerId }),
@@ -767,7 +621,7 @@ export class RoomWebSocketHandler {
           throw new FlareLobbyError("INVALID_PAYLOAD");
         }
 
-        return (await this.deps.startMatch({
+        return (await this.deps.operations.startMatch({
           ...common,
           ...(at === undefined ? {} : { at }),
         })) as unknown as JsonValue;
@@ -780,22 +634,21 @@ export class RoomWebSocketHandler {
           throw new FlareLobbyError("INVALID_PAYLOAD");
         }
 
-        return (await this.deps.close({
+        return (await this.deps.operations.close({
           ...common,
           ...(at === undefined ? {} : { at }),
         })) as unknown as JsonValue;
       }
-      default: {
-        throw new FlareLobbyError("INVALID_PAYLOAD", {
-          message: `未知のコマンド: ${command.command}`,
-        });
-      }
+      default:
+        return this.deps.dispatchGameMessage(
+          attachment,
+          gatewayPrincipal,
+          command,
+          requestId,
+        );
     }
   }
 
-  /**
-   * WebSocket メッセージレート制限を消費する。
-   */
   private async consumeWebSocketMessageRateLimit(
     principalId: string,
     gatewayPrincipal: GatewayPrincipalEnvelope,

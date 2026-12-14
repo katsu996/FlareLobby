@@ -1,10 +1,8 @@
 import { FlareLobbyError } from "@flarelobby/core";
-import type { RoomStatus, Timestamp, RoomSnapshot } from "@flarelobby/core";
-import {
-  ROOM_RETENTION_OPERATION_ID,
-  type RoomStateTransitionOptions,
-  type RoomRow,
-} from "../room.js";
+import type { RoomSnapshot, RoomStatus, Timestamp } from "@flarelobby/core";
+import type { RoomStateTransitionOptions, RoomRow } from "./RoomTypes.js";
+import { ROOM_RETENTION_OPERATION_ID } from "./RoomConstants.js";
+
 /**
  * Room 状態遷移の純粋ロジックをまとめたモジュール。
  *

@@ -7,10 +7,6 @@ import {
 } from "../src/room.js";
 import {
   RoomIndexSync,
-  createCustomRoomIndexRecord,
-  enqueueCustomRoomIndexSync,
-  processCustomRoomIndexOperation,
-  rescheduleCustomRoomIndexOperation,
   type RoomIndexSyncDependencies,
 } from "../src/room/RoomIndexSync.js";
 
@@ -145,7 +141,9 @@ describe("RoomIndexSync モジュール", () => {
     ).toBeNull();
 
     // 関数形式の API も同じ処理へ委譲する。
-    expect(createCustomRoomIndexRecord(deps, roomRow())?.roomId).toBe("room-1");
+    expect(
+      new RoomIndexSync(deps).createCustomRoomIndexRecord(roomRow())?.roomId,
+    ).toBe("room-1");
   });
 
   it("公開ルームの同期をキューイングし、対象外では何もしない", async () => {
@@ -186,7 +184,7 @@ describe("RoomIndexSync モジュール", () => {
       { d1Fails: true },
     );
     await expect(
-      enqueueCustomRoomIndexSync(alarmFailing),
+      new RoomIndexSync(alarmFailing).enqueueCustomRoomIndexSync(),
     ).resolves.toBeUndefined();
   });
 
@@ -201,8 +199,9 @@ describe("RoomIndexSync モジュール", () => {
     );
     expect(upserted).toBe(true);
 
-    const deleted = await processCustomRoomIndexOperation(
+    const deleted = await new RoomIndexSync(
       deps,
+    ).processCustomRoomIndexOperation(
       operation({
         kind: ROOM_INDEX_DELETE_OPERATION_KIND,
         payloadJson: JSON.stringify({ roomId: "room-1" }),
@@ -242,7 +241,9 @@ describe("RoomIndexSync モジュール", () => {
     const before = Date.now();
 
     handler.rescheduleCustomRoomIndexOperation(operation({ dueAt: before }));
-    rescheduleCustomRoomIndexOperation(deps, operation({ dueAt: before }));
+    new RoomIndexSync(deps).rescheduleCustomRoomIndexOperation(
+      operation({ dueAt: before }),
+    );
 
     expect(deps.execCalls).toHaveLength(2);
     const dueAt = deps.execCalls[0]?.[1] as number;

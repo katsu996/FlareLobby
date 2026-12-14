@@ -89,10 +89,14 @@ function joinClaims(overrides: Record<string, unknown> = {}) {
   };
 }
 
+type Overrides = RoomWebSocketDependencies &
+  RoomWebSocketDependencies["persistence"] &
+  RoomWebSocketDependencies["operations"];
+
 function createDeps(
-  overrides: Partial<RoomWebSocketDependencies> = {},
+  overrides: Partial<Overrides> = {},
 ): RoomWebSocketDependencies {
-  return {
+  const deps = {
     ctx: {
       acceptWebSocket: vi.fn(),
       blockConcurrencyWhile: async (fn: () => Promise<void>) => {
@@ -103,16 +107,10 @@ function createDeps(
     readParticipantById: (id: string) =>
       id === "participant-1" ? participantRow() : undefined,
     readSnapshot: () => snapshot(),
-    readRequiredSnapshot: () => snapshot(),
     readRoomConnection: () => undefined,
-    readProcessedCommand: () => null,
-    recordProcessedCommand: vi.fn(),
-    exec: vi.fn(),
     synchronizeAlarm: vi.fn(async () => undefined),
-    getNextAlarm: async () => null,
     storeWebSocketConnection: vi.fn(),
     markWebSocketDisconnected: vi.fn(async () => undefined),
-    scheduleParticipantDisconnect: vi.fn(async () => undefined),
     expireDisconnectedParticipant: () => "noop" as const,
     cancelDisconnectOperation: vi.fn(),
     createRoomSnapshotEvent: (value: RoomSnapshot) =>
@@ -123,10 +121,6 @@ function createDeps(
         revision: 2,
         payload: value,
       }) as never,
-    broadcastRoomSnapshot: vi.fn(),
-    broadcastProtocolMessage: vi.fn(),
-    broadcastGameMessage: vi.fn(),
-    recordRoomEvent: vi.fn(),
     readResumeEvents: () => ({ useSnapshot: true, events: [] }),
     setReady: vi.fn(async () => snapshot()),
     selectTeam: vi.fn(async () => snapshot()),
@@ -143,7 +137,6 @@ function createDeps(
       ok: true as const,
       value: "resume-token",
     })),
-    joinParticipant: vi.fn(async () => snapshot()),
     readWebSocketJoinToken: () => ({ ok: true as const, value: "join-token" }),
     readWebSocketAttachment: () => attachment() as never,
     createWebSocketTags: () => ["room-1"],
@@ -170,10 +163,6 @@ function createDeps(
     },
     sendWebSocketFailure: vi.fn(),
     sendProtocolMessage: vi.fn(() => true),
-    encodeProtocolMessage: (_message: never) => ({
-      ok: true as const,
-      value: "{}",
-    }),
     normalizeWebSocketError: (error: unknown, requestId?: string) =>
       error instanceof FlareLobbyError
         ? error
@@ -198,33 +187,12 @@ function createDeps(
             })(),
     isNonEmptyString: (value: unknown): value is string =>
       typeof value === "string" && value.length > 0,
-    isPositiveSafeInteger: (value: unknown): value is number =>
-      typeof value === "number" && Number.isSafeInteger(value) && value > 0,
-    isValidTimestamp: (value: string) => !Number.isNaN(Date.parse(value)),
-    isRoomParticipantRole: (value: unknown): value is never =>
-      value === "player" || value === "spectator",
-    isRecord: (value: unknown): value is Record<string, unknown> =>
-      typeof value === "object" && value !== null && !Array.isArray(value),
-    deepFreeze: <T>(value: T): T => value,
-    incrementRevision: vi.fn(),
-    cancelScheduledOperation: vi.fn(async () => true),
-    restoreOperationResult: () => null,
-    storeOperationResult: (
-      _request: never,
-      _command: string,
-      result: RoomSnapshot,
-    ) => result,
-    enqueueCustomRoomIndexSync: vi.fn(async () => undefined),
-    getDisconnectGracePeriodMs: () => 30_000,
-    getResumeTokenTtlMs: () => 3_600_000,
-    getEventHistoryLimit: () => 100,
-    getProcessedCommandRetentionMs: () => 60_000,
-    getMinimumPlayers: () => 1,
-    getRequireAllPlayersReady: () => 1,
-    getMaxPlayers: () => 4,
-    getMaxSpectators: () => 0,
+    dispatchGameMessage: vi.fn(async () => {
+      throw new FlareLobbyError("INVALID_PAYLOAD");
+    }),
     ...overrides,
-  } as unknown as RoomWebSocketDependencies;
+  } as unknown as Overrides;
+  return { ...deps, persistence: deps, operations: deps };
 }
 
 function createEnv(rateAllowed = true) {

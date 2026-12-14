@@ -1,13 +1,14 @@
 import { FlareLobbyError } from "@flarelobby/core";
 import type { Principal, RoomSnapshot } from "@flarelobby/core";
+import { verifyGatewayPrincipalEnvelope } from "../security.js";
 import type { GatewayPrincipalEnvelope } from "../security.js";
 import type {
+  RoomParticipantRole,
   RoomParticipantOperationOptions,
   RoomHostOperationOptions,
-  RoomParticipantRole,
-} from "../room.js";
-import type { RoomRow, ParticipantRow } from "../room.js";
-import { verifyGatewayPrincipalEnvelope } from "../security.js";
+  RoomRow,
+  ParticipantRow,
+} from "./RoomTypes.js";
 
 /**
  * Room 認証・認可ロジックをまとめたモジュール。
@@ -125,9 +126,10 @@ export function assertActiveRoom(room: RoomRow): void {
  * Room が待機状態であることを確認
  */
 export function assertWaitingRoom(room: RoomRow): void {
+  assertActiveRoom(room);
   if (room.state !== "waiting") {
     throw new FlareLobbyError("CONFLICT", {
-      message: "待機状態の Room でのみ実行できます。",
+      message: "待機中の Room だけがこの操作を受け付けます。",
     });
   }
 }

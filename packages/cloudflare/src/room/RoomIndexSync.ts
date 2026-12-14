@@ -1,25 +1,25 @@
 import { FlareLobbyError } from "@flarelobby/core";
-import type { RoomRow, ScheduledOperationRow } from "../room.js";
 import type { JsonValue } from "@flarelobby/core";
-import type { CustomRoomIndexRecord } from "../custom-room-index.js";
 import {
   CUSTOM_ROOM_INDEX_RETRY_DELAY_MS,
   CUSTOM_ROOM_INDEX_SYNC_OPERATION_ID,
+  deleteCustomRoomIndex,
+  upsertCustomRoomIndex,
+} from "../custom-room-index.js";
+import type { CustomRoomIndexRecord } from "../custom-room-index.js";
+import type { RoomRow, ScheduledOperationRow } from "./RoomTypes.js";
+import {
   ROOM_INDEX_UPSERT_OPERATION_KIND,
   ROOM_INDEX_DELETE_OPERATION_KIND,
-} from "../room.js";
+} from "./RoomConstants.js";
 import {
-  upsertCustomRoomIndex,
-  deleteCustomRoomIndex,
-} from "../custom-room-index.js";
-import {
-  parseCustomRoomIndexRecord,
-  parseJsonValue,
   parseJsonObject,
+  parseCustomRoomIndexRecord,
   readIndexString,
+  parseJsonValue,
   isJsonObject,
   isNonEmptyString,
-} from "../room.js";
+} from "./RoomInput.js";
 
 /**
  * カスタムルームインデックス同期の依存インターフェース。
@@ -34,7 +34,7 @@ export interface RoomIndexSyncDependencies {
     readonly spectators: number;
   };
   /** SQLite 実行 */
-  exec(sql: string, ...args: unknown[]): void;
+  exec(sql: string, ...args: SqlStorageValue[]): void;
   /** Alarm 同期 */
   synchronizeAlarm(): Promise<void>;
   /** D1 データベース */
@@ -219,39 +219,4 @@ export class RoomIndexSync {
       updatedAt: Date.now(),
     };
   }
-}
-
-/** 公開ルームの派生一覧を D1 へ反映し、失敗時は Room 内の Alarm へ残す。 */
-export async function enqueueCustomRoomIndexSync(
-  deps: RoomIndexSyncDependencies,
-): Promise<void> {
-  const handler = new RoomIndexSync(deps);
-  return handler.enqueueCustomRoomIndexSync();
-}
-
-/** 保存済み一覧同期を一度試し、失敗時は再試行時刻を更新します。 */
-export async function processCustomRoomIndexOperation(
-  deps: RoomIndexSyncDependencies,
-  operation: ScheduledOperationRow,
-): Promise<boolean> {
-  const handler = new RoomIndexSync(deps);
-  return handler.processCustomRoomIndexOperation(operation);
-}
-
-/** D1 の一時障害を表す pending 状態を Room SQLite に保持します。 */
-export function rescheduleCustomRoomIndexOperation(
-  deps: RoomIndexSyncDependencies,
-  operation: ScheduledOperationRow,
-): void {
-  const handler = new RoomIndexSync(deps);
-  handler.rescheduleCustomRoomIndexOperation(operation);
-}
-
-/** Room SQLite の正本から、公開可能な一覧レコードだけを組み立てます。 */
-export function createCustomRoomIndexRecord(
-  deps: RoomIndexSyncDependencies,
-  room: RoomRow,
-): CustomRoomIndexRecord | null {
-  const handler = new RoomIndexSync(deps);
-  return handler.createCustomRoomIndexRecord(room);
 }
