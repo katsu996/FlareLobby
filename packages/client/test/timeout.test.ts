@@ -290,6 +290,46 @@ describe("client timeout", () => {
     await bodyAssertion;
   });
 
+  it("トークン取得中に接続期限が切れたら、取得完了後もソケットを作らない", async () => {
+    const token = deferred<string>();
+    const client = createFlareLobbyClient({
+      endpoint: "https://example.test",
+      getAccessToken: () => token.promise,
+      webSocket: fakeWebSocketConstructor,
+    });
+    const pending = client.connect("/v1/rooms/room-1/ws", { timeoutMs: 100 });
+    const assertion = expect(pending).rejects.toMatchObject({
+      code: "TIMEOUT",
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    await assertion;
+    token.resolve("late");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("ソケット生成中に abort された場合も接続を閉じ、タイマーを残さない", async () => {
+    FakeWebSocket.autoOpen = false;
+    const controller = new AbortController();
+    const client = createFlareLobbyClient({
+      endpoint: "https://example.test",
+      getAccessToken: () => "token",
+      webSocketFactory: (url) => {
+        controller.abort();
+        return new fakeWebSocketConstructor(url);
+      },
+    });
+    await expect(
+      client.connect("/v1/rooms/room-1/ws", {
+        timeoutMs: 100,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ code: "CANCELLED" });
+    expect(FakeWebSocket.instances[0]?.readyState).toBe(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("WebSocket 未 open が TIMEOUT になり遅延 open は登録されない", async () => {
     FakeWebSocket.autoOpen = false;
     const client = createFlareLobbyClient({

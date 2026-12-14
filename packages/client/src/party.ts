@@ -1,9 +1,14 @@
+import {
+  EventReconnect,
+  normalizeClientError,
+  isCancelledError,
+  isRetryableReconnectError,
+} from "./connection/reconnect.js";
 import { FlareLobbyError } from "@flarelobby/core";
 import type {
   AnyFlareLobbyApp,
   FlareLobbyApp,
   FlareLobbyError as FlareLobbyErrorType,
-  FlareLobbyErrorCode,
   JsonValue,
   RequestId,
   Timestamp,
@@ -16,7 +21,6 @@ import type {
   MatchmakingTicketSnapshot,
 } from "./matchmaking.js";
 import {
-  normalizeRoomReconnectOptions,
   type CustomRoomTransport,
   type RoomReconnectOptions,
 } from "./custom-room.js";
@@ -341,15 +345,13 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
   private snapshotState: PartySnapshot;
   private dissolvedState = false;
   private readonly transport: PartyTransport<TApp>;
-  private readonly reconnectOptions: Required<RoomReconnectOptions>;
+  private readonly reconnect: EventReconnect;
   private readonly updateListeners = new Set<PartyUpdateListener>();
   private readonly statusListeners = new Set<PartyConnectionStatusListener>();
   private connection: RawJsonEventConnection | undefined;
   private unsubscribeMessages: () => void = (): void => undefined;
   private unsubscribeClose: () => void = (): void => undefined;
   private connectionStatusState: PartyConnectionStatus = "disconnected";
-  private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-  private reconnectAttempt = 0;
   private lastSequence = 0;
   private stopped = false;
   private activeQueueTicket: MatchmakingTicket<TApp> | undefined;
@@ -363,7 +365,11 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
   ) {
     this.transport = transport;
     this.snapshotState = snapshot;
-    this.reconnectOptions = normalizeRoomReconnectOptions(reconnectOptions);
+    this.reconnect = new EventReconnect(reconnectOptions, {
+      stopped: () => this.stopped || this.dissolvedState,
+      connect: () => this.connect(),
+      status: (status) => this.setConnectionStatus(status),
+    });
   }
 
   public get id(): string {
@@ -565,10 +571,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     }
 
     this.stopped = true;
-    if (this.reconnectTimer !== undefined) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = undefined;
-    }
+    this.reconnect.cancel();
     this.stopConnection();
     this.updateListeners.clear();
     this.statusListeners.clear();
@@ -589,7 +592,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     }
 
     this.attachConnection(connection);
-    this.reconnectAttempt = 0;
+    this.reconnect.reset();
     this.setConnectionStatus("connected");
   }
 
@@ -690,55 +693,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
       return;
     }
 
-    this.scheduleReconnect();
-  }
-
-  /** 切断後の再接続を再試行回数の上限内で遅延実行します。 */
-  private scheduleReconnect(): void {
-    /* v8 ignore next -- 切断通知は接続ごとに単発で、再試行時はタイマー解除済みのため多重化しない防御です。 */
-    if (this.reconnectTimer !== undefined) {
-      return;
-    }
-
-    if (this.reconnectAttempt >= this.reconnectOptions.maxAttempts) {
-      return;
-    }
-
-    this.setConnectionStatus("reconnecting");
-    const delay = this.reconnectDelay(this.reconnectAttempt);
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = undefined;
-      void this.attemptReconnect();
-    }, delay);
-  }
-
-  private async attemptReconnect(): Promise<void> {
-    /* v8 ignore next -- 待機は破棄・解散時に取り消されるため、実行時に停止済みにはならない防御です。 */
-    if (this.stopped || this.dissolvedState) {
-      return;
-    }
-
-    this.reconnectAttempt += 1;
-    try {
-      // 最後に適用した sequence を after へ渡し、欠落分の履歴と各イベントの
-      // Snapshot で状態を復元します。
-      await this.connect();
-      this.reconnectAttempt = 0;
-    } catch (error) {
-      if (
-        this.stopped ||
-        !isRetryableReconnectError(normalizeClientError(error).code)
-      ) {
-        this.setConnectionStatus("disconnected");
-        return;
-      }
-
-      if (this.reconnectAttempt < this.reconnectOptions.maxAttempts) {
-        this.scheduleReconnect();
-      } else {
-        this.setConnectionStatus("disconnected");
-      }
-    }
+    this.reconnect.schedule();
   }
 
   private requestResync(): void {
@@ -755,23 +710,8 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     this.unsubscribeClose();
     this.connection?.close(1000, "party settled");
     this.connection = undefined;
-    if (this.reconnectTimer !== undefined) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = undefined;
-    }
+    this.reconnect.cancel();
     this.setConnectionStatus("disconnected");
-  }
-
-  private reconnectDelay(attempt: number): number {
-    const exponential = Math.min(
-      this.reconnectOptions.maxDelayMs,
-      this.reconnectOptions.baseDelayMs * 2 ** attempt,
-    );
-    const jitter =
-      this.reconnectOptions.jitterRatio === 0
-        ? 0
-        : (Math.random() * 2 - 1) * this.reconnectOptions.jitterRatio;
-    return Math.max(0, Math.round(exponential * (1 + jitter)));
   }
 
   private setConnectionStatus(status: PartyConnectionStatus): void {
@@ -941,20 +881,6 @@ function isTerminalQueueStatus(
   status: MatchmakingTicketSnapshot["status"],
 ): boolean {
   return status === "matched" || status === "cancelled" || status === "expired";
-}
-
-function isRetryableReconnectError(code: FlareLobbyErrorCode): boolean {
-  return code === "CONNECTION_FAILED" || code === "CANCELLED";
-}
-
-function isCancelledError(error: unknown): boolean {
-  return error instanceof FlareLobbyError && error.code === "CANCELLED";
-}
-
-function normalizeClientError(error: unknown): FlareLobbyError {
-  return error instanceof FlareLobbyError
-    ? error
-    : new FlareLobbyError("CONNECTION_FAILED");
 }
 
 function assertPartyId(partyId: string): void {

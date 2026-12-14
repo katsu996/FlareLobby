@@ -1,10 +1,15 @@
+import {
+  normalizeRoomReconnectOptions,
+  reconnectDelay,
+  isRetryableReconnectError,
+  normalizeClientError,
+} from "./connection/reconnect.js";
 import { classifyEventRevision, FlareLobbyError } from "@flarelobby/core";
 import type {
   AnyFlareLobbyApp,
   CustomRoomSnapshot,
   AppRoomMetadata,
   AppRoomSettings,
-  FlareLobbyErrorCode,
   FlareLobbyApp,
   GameMessageName,
   GameMessagePayload,
@@ -29,10 +34,6 @@ import type {
 
 const ROOM_SNAPSHOT_EVENT = "room.snapshot";
 const GAME_MESSAGE_EVENT = "game.message";
-const DEFAULT_RECONNECT_MAX_ATTEMPTS = 5;
-const DEFAULT_RECONNECT_BASE_DELAY_MS = 250;
-const DEFAULT_RECONNECT_MAX_DELAY_MS = 30_000;
-const DEFAULT_RECONNECT_JITTER_RATIO = 0.2;
 
 /** Room WebSocket の接続状態です。 */
 export type RoomConnectionStatus =
@@ -965,7 +966,7 @@ class RoomImpl<
       return;
     }
 
-    const delay = this.reconnectDelay(this.reconnectAttempt);
+    const delay = reconnectDelay(this.reconnectOptions, this.reconnectAttempt);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
       void this.attemptReconnect();
@@ -1015,7 +1016,7 @@ class RoomImpl<
       this.reconnectAttempt = 0;
       this.setStatus("connected");
     } catch (error) {
-      const normalized = normalizeReconnectError(error);
+      const normalized = normalizeClientError(error);
       if (!isRetryableReconnectError(normalized.code)) {
         this.markDisconnected();
         return;
@@ -1028,18 +1029,6 @@ class RoomImpl<
 
       this.scheduleReconnect();
     }
-  }
-
-  private reconnectDelay(attempt: number): number {
-    const exponential = Math.min(
-      this.reconnectOptions.maxDelayMs,
-      this.reconnectOptions.baseDelayMs * 2 ** attempt,
-    );
-    const jitter =
-      this.reconnectOptions.jitterRatio === 0
-        ? 0
-        : (Math.random() * 2 - 1) * this.reconnectOptions.jitterRatio;
-    return Math.max(0, Math.round(exponential * (1 + jitter)));
   }
 
   private handleEvent(event: ServerEventEnvelope): void {
@@ -1199,77 +1188,6 @@ class RoomImpl<
     this.messageListeners.clear();
     this.statusListeners.clear();
   }
-}
-
-export function normalizeRoomReconnectOptions(
-  options: RoomReconnectOptions | undefined,
-  errorMessage: "default" | "detailed" = "default",
-): Required<RoomReconnectOptions> {
-  function invalidPayload(message: string): FlareLobbyError {
-    return new FlareLobbyError(
-      "INVALID_PAYLOAD",
-      errorMessage === "detailed" ? { message } : undefined,
-    );
-  }
-
-  function normalizeReconnectInteger(
-    value: number | undefined,
-    fallback: number,
-    minimum: number,
-  ): number {
-    const normalized = value ?? fallback;
-    if (
-      !Number.isSafeInteger(normalized) ||
-      normalized < minimum ||
-      normalized > 2 ** 31 - 1
-    ) {
-      throw invalidPayload("再接続設定は安全な範囲の整数で指定してください。");
-    }
-    return normalized;
-  }
-
-  const maxAttempts = normalizeReconnectInteger(
-    options?.maxAttempts,
-    DEFAULT_RECONNECT_MAX_ATTEMPTS,
-    0,
-  );
-  const baseDelayMs = normalizeReconnectInteger(
-    options?.baseDelayMs,
-    DEFAULT_RECONNECT_BASE_DELAY_MS,
-    0,
-  );
-  const maxDelayMs = normalizeReconnectInteger(
-    options?.maxDelayMs,
-    Math.max(DEFAULT_RECONNECT_MAX_DELAY_MS, baseDelayMs),
-    baseDelayMs,
-  );
-  const jitterRatio = options?.jitterRatio ?? DEFAULT_RECONNECT_JITTER_RATIO;
-
-  if (
-    typeof jitterRatio !== "number" ||
-    !Number.isFinite(jitterRatio) ||
-    jitterRatio < 0 ||
-    jitterRatio > 1
-  ) {
-    throw invalidPayload("jitterRatio は 0 から 1 の範囲で指定してください。");
-  }
-
-  return {
-    maxAttempts,
-    baseDelayMs,
-    maxDelayMs,
-    jitterRatio,
-  };
-}
-
-function isRetryableReconnectError(code: FlareLobbyErrorCode): boolean {
-  return code === "CONNECTION_FAILED" || code === "CANCELLED";
-}
-
-function normalizeReconnectError(error: unknown): FlareLobbyError {
-  return error instanceof FlareLobbyError
-    ? error
-    : new FlareLobbyError("CONNECTION_FAILED");
 }
 
 function parseRoomSnapshotEvent<TApp extends AnyFlareLobbyApp>(
