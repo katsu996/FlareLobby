@@ -3,8 +3,5 @@
   "printWidth": 80,
   "proseWrap": "preserve",
   "sortPackageJson": false,
-  "ignorePatterns": [
-    "graphify-out",
-    "packages/cloudflare/worker-configuration.d.ts"
-  ]
+  "ignorePatterns": ["packages/cloudflare/worker-configuration.d.ts"]
 }
