@@ -1,0 +1,38 @@
+name: Set up CI tools
+description: Verify development pins, then test with the Node.js and pnpm release lines.
+runs:
+  using: composite
+  steps:
+    - name: Keep the CI tools on PATH for pnpm and its child processes
+      shell: bash
+      run: |
+        echo 'PNPM_CONFIG_PM_ON_FAIL=ignore' >> "$GITHUB_ENV"
+        echo 'PNPM_CONFIG_RUNTIME=false' >> "$GITHUB_ENV"
+
+    - uses: pnpm/action-setup@v4
+      with:
+        version: "12"
+        # Do not also pass the developer packageManager pin to setup.
+        package_json_file: pnpm-workspace.yaml
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: "24"
+        cache: pnpm
+
+    - name: Verify documentation and exact development pins before CI overrides
+      shell: bash
+      run: node scripts/verify-docs.mjs
+
+    - name: Install and verify the effective CI tools
+      shell: bash
+      run: |
+        # pnpm enforces engines.pnpm even with engineStrict disabled.
+        for dir in . templates/standalone; do
+          npm --prefix "$dir" pkg set engines.node=24 engines.pnpm=12
+        done
+        pnpm install --frozen-lockfile
+        node --version
+        pnpm --version
+        test "$(pnpm exec node --version)" = "$(node --version)"
+        test "$(pnpm --version)" = "$(cd "$RUNNER_TEMP" && pnpm --version)"

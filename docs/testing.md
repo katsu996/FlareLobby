@@ -237,6 +237,14 @@ token/secret（`Authorization` の Bearer 値とテスト秘密値）はマス�
 CI では失敗時に同ディレクトリを artifact `consumer-failure-<run number>`
 として 14 日間保存します。
 
+## CI のツールバージョン
+
+Continuous Verification と Documentation Pages は Node.js 24 系と pnpm 12 系を検証します。
+共通の setup で開発用の完全固定を検査してから、ランナー上のルートと独立 E2E 用の
+standalone の `engines` だけをメジャー指定に切り替えます。pnpm によるツールの自動切り替えは
+CI だけで無効にし、依存関係には引き続き `--frozen-lockfile` を使います。
+ローカルの開発・公開前チェックは [導入手順](./getting-started.md) の固定版で行います。
+
 ## v0.1.0 公開前チェック
 
 Issue #28 の公開前確認は、クリーンな checkout で次の 1 コマンドとして再実行できます。

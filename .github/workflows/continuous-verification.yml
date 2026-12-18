@@ -21,22 +21,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Verify installed tool versions
-        run: |
-          test "$(pnpm exec node --version)" = "$(node --version)"
-          test "pnpm@$(pnpm --version)" = "$(node -p 'require("./package.json").packageManager')"
+      - uses: ./.github/actions/setup
 
       - name: Lint
         run: pnpm lint
@@ -50,8 +35,8 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      - name: Verify documentation and examples
-        run: pnpm check:docs
+      - name: Typecheck documentation examples
+        run: pnpm exec tsc -p docs/tsconfig.json --noEmit
       - name: Run tests and collect coverage
         run: pnpm test:coverage
       - name: Publish coverage summary
