@@ -33,6 +33,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Verify installed tool versions
+        run: |
+          test "$(pnpm exec node --version)" = "$(node --version)"
+          test "pnpm@$(pnpm --version)" = "$(node -p 'require("./package.json").packageManager')"
+
       - name: Lint
         run: pnpm lint
 

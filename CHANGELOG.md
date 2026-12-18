@@ -38,8 +38,8 @@ GitHub Release とタグの作成は Issue #100 または別の所有者承認�
 
 ### 検証済み環境
 
-- 本体開発：Node.js `24.19.0`、pnpm `11.21.0`、Wrangler `4.120.0`
-- npm 利用者側：Node.js `>=22.12.0`、`pnpm@11.21.0`（テンプレート `engines`）
+- 本体開発：Node.js `24.24.0`、pnpm `12.30.0`、Bun `1.4.5`（`fix`・`fix:check` のみ）、Wrangler `4.120.0`
+- テンプレート：Node.js `24.24.0`、`pnpm@12.30.0`（`engines`）
 - ブラウザ：Playwright Chromium の独立 E2E で確認。Firefox と WebKit は未検証とする
 - `protocolVersion: 1`、観測 `schemaVersion: 1` は package 版とは別の契約として維持する。詳しい方針は [バージョン方針](./docs/versioning.md) を参照する
 

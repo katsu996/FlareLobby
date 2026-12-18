@@ -37,10 +37,8 @@ v0.1.0 時点の範囲と制限は歴史記録として
 
 ### 1. 依存導入
 
-利用者側の必要条件はテンプレートの `engines` に従います。
-Node.js `>=22.12.0` と `pnpm@11.21.0` を用意してください。
-本体開発環境（Node.js `24.19.0`、pnpm `11.21.0`、mise）は別の条件であり、
-未検証のランタイム互換性は断言しません。
+両テンプレートの `engines` に従い、Node.js `24.24.0` と `pnpm@12.30.0` を用意してください。
+テンプレートに Bun は不要です。未検証のランタイム互換性は断言しません。
 
 パッケージの公開状態は作業時に registry で確認してください。2026-09-08 時点では
 `@flarelobby/*` は npm registry で未公開（`404 Not Found`）のため、`pnpm add`
@@ -57,12 +55,10 @@ pnpm add -D wrangler vite typescript @types/node
 使います。配布テンプレートへローカル絶対パスや `workspace:` を残しません。
 
 ```sh
-pnpm --filter @flarelobby/core pack
-pnpm --filter @flarelobby/cloudflare pack
-pnpm --filter @flarelobby/client pack
+pnpm build
 mkdir /tmp/flarelobby-template-check
 cp -r templates/standalone/. /tmp/flarelobby-template-check/
-cp flarelobby-core-0.1.0.tgz flarelobby-cloudflare-0.1.0.tgz flarelobby-client-0.1.0.tgz /tmp/flarelobby-template-check/
+pnpm --filter @flarelobby/core --filter @flarelobby/cloudflare --filter @flarelobby/client pack --pack-destination /tmp/flarelobby-template-check
 ```
 
 tarball 名のバージョン部分は生成された名前に読み替えてください。次は一時コピー側で
@@ -77,19 +73,17 @@ npm pkg set dependencies.@flarelobby/client=file:./flarelobby-client-0.1.0.tgz
 ```
 
 `@flarelobby/cloudflare` と `@flarelobby/client` が依存する `@flarelobby/core`
-は推移的に registry 解決されるため、一時コピー側に `pnpm-workspace.yaml` を作り
-生成 tarball で override してから `pnpm install` します。
+は推移的に registry 解決されるため、一時コピーの `pnpm-workspace.yaml` に次を追記します。
+生成した tarball を使ってロックファイルを作り、その内容で導入します。
 
 ```yaml
 overrides:
   "@flarelobby/core": "file:./flarelobby-core-0.1.0.tgz"
-allowBuilds:
-  esbuild: true
-  workerd: true
 ```
 
 ```sh
-pnpm install
+pnpm install --lockfile-only --no-frozen-lockfile
+pnpm install --frozen-lockfile
 ```
 
 テンプレートの初期化は次のとおりです。
@@ -260,12 +254,11 @@ pnpm deploy:dry-run
 
 ### 1. 依存関係を揃える
 
-Node.js `24.19.0` と pnpm `11.21.0` を用意します。mise を使う場合は、リポジトリ
-ルートで次を実行してください。
+Node.js `24.24.0` と pnpm `12.30.0` を用意します。`fix`・`fix:check` では Bun `1.4.5` も使います。
+mise を使う場合は、リポジトリルートで次を実行してください。
 
 ```sh
 mise install
-corepack enable
 pnpm install --frozen-lockfile
 ```
 
