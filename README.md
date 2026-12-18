@@ -84,16 +84,16 @@ TypeScript の Client SDK から、認証済みのルーム作成・参加、パ
 
 本体開発では次を固定しています。
 
-- Node.js `24.19.0`
-- pnpm `11.21.0`
+- Node.js `24.24.0`
+- pnpm `12.30.0`
+- Bun `1.4.5`（`fix`・`fix:check` のみ）
 - Wrangler はルートの開発依存関係から利用します
 
-バージョンは [mise.toml](./mise.toml)、パッケージマネージャーの厳格な検査は
-[.npmrc](./.npmrc) で固定しています。mise を使う場合は次のように環境を揃えます。
+バージョンは [mise.toml](./mise.toml) で固定し、[pnpm-workspace.yaml](./pnpm-workspace.yaml) で
+`engines` の厳格な検査を有効にしています。mise を使う場合は次のように環境を揃えます。
 
 ```sh
 mise install
-corepack enable
 pnpm install --frozen-lockfile
 ```
 
@@ -102,8 +102,8 @@ mise を使わない場合も、上記と同じ Node.js/pnpm のバージョン�
 npm 利用者側の必要条件は [Standalone テンプレート](./templates/standalone/README.md)、
 [Supabase スターターテンプレート](./templates/supabase/README.md)、
 および [導入とローカルサンプル](./docs/getting-started.md) の npm 利用者向け手順を
-参照してください。テンプレートは `engines` として Node.js `>=22.12.0` と
-`pnpm@11.21.0` を宣言しています。未検証のランタイム互換性は断言しません。
+参照してください。両テンプレートの `engines` は Node.js `24.24.0` と
+`pnpm@12.30.0` を指定します。Bun は不要です。未検証のランタイム互換性は断言しません。
 
 ## 開発・検証コマンド
 

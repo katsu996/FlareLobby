@@ -74,14 +74,15 @@ package の版が上がっても、これらの契約版が変わらない変更
 
 本体開発では次を固定しています。
 
-- Node.js `24.19.0`（[mise.toml](https://github.com/katsu996/FlareLobby/blob/main/mise.toml)）
-- pnpm `11.21.0`
+- Node.js `24.24.0`（[mise.toml](https://github.com/katsu996/FlareLobby/blob/main/mise.toml)）
+- pnpm `12.30.0`
+- Bun `1.4.5`（`fix`・`fix:check` のみ）
 - Wrangler `4.120.0`（ルート開発依存関係）
 - TypeScript `7.0.2`
 
-npm 利用者側の必要条件はテンプレートの `engines` に従います。
+テンプレートの開発環境は次のとおりです。
 
-- Node.js `>=22.12.0`、`pnpm@11.21.0`
+- Node.js `24.24.0`、`pnpm@12.30.0`
 - Wrangler `4.120.0`、`vite 8.2.2`（テンプレート開発依存関係）
 
 ブラウザの検証範囲は次のとおりです。

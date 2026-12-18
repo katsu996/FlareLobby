@@ -8,7 +8,7 @@ guides remain Japanese and are marked as `Japanese` below.
 
 ## 1. Requirements
 
-For an application project, use Node.js `>=22.12.0` and pnpm `11.21.0`.
+Both application templates require Node.js `24.24.0` and pnpm `12.30.0`.
 Cloudflare Workers and Durable Objects are the supported runtime. You need an
 application authentication service that can issue and verify a token for each
 player.

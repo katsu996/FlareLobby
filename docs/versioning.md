@@ -68,8 +68,8 @@ WebSocket のサブプロトコル（`flarelobby.v1`）を変える場合も同�
 互換性は「開発ツール」「利用者の build 環境」「実行環境」に分けて確認します。
 未検証のランタイムは対応済みと表示しません。
 
-- 開発ツール：本体リポジトリを開発する環境（Node.js `24.19.0`、pnpm `11.21.0`、Wrangler `4.120.0`）
-- 利用者の build 環境：テンプレートの `engines`（Node.js `>=22.12.0`、`pnpm@11.21.0`）と開発依存関係
+- 開発ツール：本体リポジトリを開発する環境（Node.js `24.24.0`、pnpm `12.30.0`、Bun `1.4.5`（`fix`・`fix:check` のみ）、Wrangler `4.120.0`）
+- 利用者の build 環境：テンプレートの `engines`（Node.js `24.24.0`、`pnpm@12.30.0`）と開発依存関係
 - 実行環境：Cloudflare Workers・Durable Objects・D1 と `compatibility_date`、ブラウザの検証範囲
 
 検証済みの組み合わせの snapshot は

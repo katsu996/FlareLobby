@@ -6,7 +6,7 @@ Supabase の service-role key、JWT secret、秘密 API key は使いません�
 
 ## 前提
 
-- Node.js >= 22.12.0、pnpm 11
+- Node.js `24.24.0`、pnpm `12.30.0`
 - Supabase プロジェクトと、Supabase 側で作成したテスト用ユーザー 2 件
 - 公開パッケージ `@flarelobby/cloudflare`、`@flarelobby/client`、`@flarelobby/core`（`0.1.0`）
 - Worker（`http://localhost:8787`）とブラウザ（`http://localhost:5173`）を別オリジンで起動

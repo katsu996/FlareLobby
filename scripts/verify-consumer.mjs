@@ -737,13 +737,14 @@ function stageScaffold(tarballs) {
   delete manifest.pnpm;
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
 
+  const workspacePath = join(consumer, "pnpm-workspace.yaml");
   const workspaceYaml =
-    "allowBuilds:\n  esbuild: true\n  workerd: true\noverrides:\n" +
+    `${readFileSync(workspacePath, "utf8").trimEnd()}\noverrides:\n` +
     [...tarballs.entries()]
       .map(([name, archive]) => `  "${name}": "file:${archive}"`)
       .join("\n") +
     "\n";
-  writeFileSync(join(consumer, "pnpm-workspace.yaml"), workspaceYaml, "utf8");
+  writeFileSync(workspacePath, workspaceYaml, "utf8");
 
   // tsconfig paths / 元 repo 参照の禁止を静的に確認する。
   for (const file of [
@@ -785,7 +786,11 @@ function packageDirectoryFromEntry(entry) {
 function stageInstall(consumer) {
   stage = "install";
   log("独立プロジェクトとして install します (tarball のみ)。");
-  runSync(pnpm, ["install", "--no-frozen-lockfile"], {
+  runSync(pnpm, ["install", "--lockfile-only", "--no-frozen-lockfile"], {
+    cwd: consumer,
+    timeout: TIMEOUTS.installMs,
+  });
+  runSync(pnpm, ["install", "--frozen-lockfile"], {
     cwd: consumer,
     timeout: TIMEOUTS.installMs,
   });

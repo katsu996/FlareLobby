@@ -318,20 +318,42 @@ function requireAll(relativePath, texts) {
   }
 }
 
-const standaloneManifest = parseJsonc(
-  read("templates/standalone/package.json"),
-  "templates/standalone/package.json",
-);
-if (standaloneManifest !== null) {
-  if (standaloneManifest.engines?.node !== ">=22.12.0") {
+const nodeVersion = "24.24.0";
+const pnpmVersion = "12.30.0";
+const bunVersion = "1.4.5";
+for (const directory of [".", "templates/standalone", "templates/supabase"]) {
+  const path = join(directory, "package.json");
+  const manifest = JSON.parse(read(path));
+  if (manifest.engines?.node !== nodeVersion) {
+    errors.push(`${path} の engines.node が ${nodeVersion} ではありません。`);
+  }
+  if (manifest.engines?.pnpm !== pnpmVersion) {
+    errors.push(`${path} の engines.pnpm が ${pnpmVersion} ではありません。`);
+  }
+  if (manifest.packageManager !== `pnpm@${pnpmVersion}`) {
     errors.push(
-      "templates/standalone/package.json の engines.node が >=22.12.0 ではありません。",
+      `${path} の packageManager が pnpm@${pnpmVersion} ではありません。`,
     );
   }
-  if (standaloneManifest.packageManager !== "pnpm@11.21.0") {
+  if (read(join(directory, ".node-version")).trim() !== nodeVersion) {
     errors.push(
-      "templates/standalone/package.json の packageManager が pnpm@11.21.0 ではありません。",
+      `${directory}/.node-version が ${nodeVersion} ではありません。`,
     );
+  }
+  requireAll(join(directory, "mise.toml"), [
+    `node = "${nodeVersion}"`,
+    `pnpm = "${pnpmVersion}"`,
+  ]);
+  requireAll(join(directory, "README.md"), [
+    `Node.js \`${nodeVersion}\``,
+    `pnpm \`${pnpmVersion}\``,
+  ]);
+  if (directory === ".") {
+    if (manifest.engines?.bun !== bunVersion) {
+      errors.push(`${path} の engines.bun が ${bunVersion} ではありません。`);
+    }
+    requireText("mise.toml", `bun = "${bunVersion}"`);
+    continue;
   }
   for (const script of [
     "generate:types",
@@ -342,10 +364,8 @@ if (standaloneManifest !== null) {
     "db:apply:local",
     "deploy:dry-run",
   ]) {
-    if (typeof standaloneManifest.scripts?.[script] !== "string") {
-      errors.push(
-        `templates/standalone/package.json に script がありません: ${script}`,
-      );
+    if (typeof manifest.scripts?.[script] !== "string") {
+      errors.push(`${path} に script がありません: ${script}`);
     }
   }
   for (const name of [
@@ -353,11 +373,9 @@ if (standaloneManifest !== null) {
     "@flarelobby/client",
     "@flarelobby/cloudflare",
   ]) {
-    const spec = standaloneManifest.dependencies?.[name];
+    const spec = manifest.dependencies?.[name];
     if (typeof spec !== "string") {
-      errors.push(
-        `templates/standalone/package.json の dependencies に ${name} がありません。`,
-      );
+      errors.push(`${path} の dependencies に ${name} がありません。`);
     } else if (
       spec.includes("workspace:") ||
       spec.includes("file:") ||
@@ -365,7 +383,7 @@ if (standaloneManifest !== null) {
       spec.includes("\\")
     ) {
       errors.push(
-        `templates/standalone/package.json の ${name} が公開バージョン指定ではありません: ${spec}`,
+        `${path} の ${name} が公開バージョン指定ではありません: ${spec}`,
       );
     }
   }
@@ -448,8 +466,6 @@ if (standaloneWrangler !== null) {
 }
 
 requireAll("templates/standalone/README.md", [
-  ">=22.12.0",
-  "11.21.0",
   "cp .dev.vars.example .dev.vars",
   "FLARE_LOBBY_TOKEN_SECRET",
   "database_id",
@@ -486,8 +502,8 @@ requireAll("templates/standalone/.dev.vars.example", [
 
 // tarball 経路の記載は開発者向けに残し、削除しない。
 requireAll("docs/getting-started.md", [
-  ">=22.12.0",
-  "11.21.0",
+  `Node.js \`${nodeVersion}\` と \`pnpm@${pnpmVersion}\``,
+  `Bun \`${bunVersion}\``,
   "pnpm generate:types",
   "pnpm typecheck",
   "pnpm db:apply:local",
