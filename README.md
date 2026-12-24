@@ -86,7 +86,7 @@ TypeScript の Client SDK から、認証済みのルーム作成・参加、パ
 
 - Node.js `24.24.0`
 - pnpm `12.30.0`
-- Bun `1.4.5`（`fix`・`fix:check` のみ）
+- Bun `1.5.0`（`fix`・`fix:check` のみ）
 - Wrangler はルートの開発依存関係から利用します
 
 バージョンは [mise.toml](./mise.toml) で固定し、[pnpm-workspace.yaml](./pnpm-workspace.yaml) で

@@ -254,7 +254,7 @@ pnpm deploy:dry-run
 
 ### 1. 依存関係を揃える
 
-Node.js `24.24.0` と pnpm `12.30.0` を用意します。`fix`・`fix:check` では Bun `1.4.5` も使います。
+Node.js `24.24.0` と pnpm `12.30.0` を用意します。`fix`・`fix:check` では Bun `1.5.0` も使います。
 mise を使う場合は、リポジトリルートで次を実行してください。
 
 ```sh
