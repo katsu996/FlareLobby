@@ -320,7 +320,7 @@ function requireAll(relativePath, texts) {
 
 const nodeVersion = "24.24.0";
 const pnpmVersion = "12.30.0";
-const bunVersion = "1.4.5";
+const bunVersion = "1.5.0";
 for (const directory of [".", "templates/standalone", "templates/supabase"]) {
   const path = join(directory, "package.json");
   const manifest = JSON.parse(read(path));

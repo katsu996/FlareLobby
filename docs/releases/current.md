@@ -76,7 +76,7 @@ package の版が上がっても、これらの契約版が変わらない変更
 
 - Node.js `24.24.0`（[mise.toml](https://github.com/katsu996/FlareLobby/blob/main/mise.toml)）
 - pnpm `12.30.0`
-- Bun `1.4.5`（`fix`・`fix:check` のみ）
+- Bun `1.5.0`（`fix`・`fix:check` のみ）
 - Wrangler `4.120.0`（ルート開発依存関係）
 - TypeScript `7.0.2`
 
