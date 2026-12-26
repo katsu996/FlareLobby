@@ -77,6 +77,17 @@ function partyTicket(
 }
 
 describe("1 対 1 マッチング候補探索", () => {
+  it("探索上限はレート順ではなく待機順で適用する", () => {
+    const tickets = [
+      ticket("c", 2000),
+      ticket("b", 2000, NOW - 1),
+      ticket("a", 1000, NOW - 2),
+    ];
+    const options = { now: NOW, policy: { maxTicketsPerSearch: 2 } };
+    expect(selectMatchCandidates(tickets, options)).toEqual([]);
+    expect(findBestMatchCandidate(tickets, options)).toBeNull();
+    expect(selectMatchCandidates(tickets, { now: NOW })).toHaveLength(1);
+  });
   it("検索幅の境界を 75、150、400 として扱う", () => {
     expect(getMatchmakingSearchWidth(undefined, 0)).toBe(75);
     expect(getMatchmakingSearchWidth(undefined, 19_999)).toBe(75);

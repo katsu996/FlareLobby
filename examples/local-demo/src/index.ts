@@ -1,7 +1,10 @@
 import { defineFlareLobby } from "@flarelobby/cloudflare";
 import type { FlareLobbyBindings } from "@flarelobby/cloudflare";
 import type { FlareLobbyApp } from "@flarelobby/core";
-import { authenticateDemoRpsRequest, handleDemoRpsRequest } from "./rps.js";
+import {
+  handleDemoRpsRequest,
+  DEMO_RANKED_POOL_ID,
+} from "@flarelobby/example-rps";
 
 type DemoApp = FlareLobbyApp<
   { map: "forest" | "desert" },
@@ -27,7 +30,7 @@ const lobby = defineFlareLobby<DemoApp>({
   },
   matchmakingPools: [
     {
-      id: "ranked-jp",
+      id: DEMO_RANKED_POOL_ID,
       gameId: "local-demo",
       seasonId: "season-1",
       mode: "ranked-1v1",
@@ -89,31 +92,7 @@ const demoWorker = {
     }
 
     if (pathname.startsWith("/v1/demo/rps/")) {
-      const authenticated = await authenticateDemoRpsRequest(
-        request as unknown as Request<
-          unknown,
-          IncomingRequestCfProperties<unknown>
-        >,
-        lobby.configuration,
-        env.FLARE_LOBBY_TOKEN_SECRET,
-      );
-
-      if (authenticated instanceof Response) {
-        return authenticated;
-      }
-
-      const response = await handleDemoRpsRequest(
-        request,
-        env,
-        lobby.configuration,
-        authenticated,
-      );
-
-      if (response !== null) {
-        return response;
-      }
-
-      return new Response("Not Found", { status: 404 });
+      return handleDemoRpsRequest(request, env, lobby.configuration, "demo");
     }
 
     if (!pathname.startsWith("/v1/")) {

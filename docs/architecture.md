@@ -48,8 +48,9 @@ Binding やストレージは必要ありません。
   次回 Alarm の計算、`MatchSettlement` が Room 初期化と成立の再試行を担当します。
   `TicketPersistence` がチケットと成立意図を同じ Pool の SQLite に保存します。
 - `party.ts` はパーティー単位の操作を、`party-membership.ts` は主体単位の所属を管理します。
+  `party/PartyInput` が入力の正規化を、`party/PartyPersistence` が SQLite の移行・履歴・再送を扱います。
 - `rating.ts` が結果登録の順序と D1 batch の境界を決め、`rating-storage.ts` が
-  レーティング行の初期化・取得と履歴の復元を担当します。
+  レーティング行の初期化・取得と履歴の復元を担当します。`rating-calculation.ts` は対戦・チームの計算、`rating-schema.ts` はスキーマ初期化と列追加を扱います。
 
 Client SDK は `packages/client/src/connection/` で接続期限と再試行の処理を共有します。
 Room は再開トークンと `revision` を使い、Party とチケットは最後に適用した

@@ -1,0 +1,13 @@
+{
+  "name": "@flarelobby/example-rps",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./rps.ts",
+    "./game": "./rps-game.ts"
+  },
+  "dependencies": {
+    "@flarelobby/cloudflare": "workspace:*",
+    "@flarelobby/core": "workspace:*"
+  }
+}

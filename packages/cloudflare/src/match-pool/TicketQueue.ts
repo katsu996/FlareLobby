@@ -4,14 +4,12 @@ import {
   createObservabilitySink,
   recordQualityMetric,
 } from "../observability.js";
-import { getRating } from "../rating.js";
+import { getPartyRatings } from "../rating.js";
 import type {
   PartyQueueStub,
   MatchmakingTicketRecord,
   MatchmakingTicketCreationOptions,
-  MatchmakingTicketMember,
   MatchmakingTicketCancellationOptions,
-  PoolRow,
   TicketRow,
   InFlightCreateRequest,
 } from "./MatchTypes.js";
@@ -156,11 +154,16 @@ export class TicketQueue {
           ownerId = queueStart.leaderPlayerId;
           partyRevision = queueStart.partyRevision;
           memberIds = queueStart.memberIds;
-          const members = await this.snapshotMemberRatings(
-            pool,
+          const ratings = await getPartyRatings(
+            this.env.FLARE_LOBBY_DB,
+            toPool(pool),
             memberIds,
             options.ratingConfiguration,
           );
+          const members = ratings.map(({ playerId, value }) => ({
+            id: playerId,
+            ratingValue: value,
+          }));
           membersJson = JSON.stringify(members);
           ratingValue = roundHalfAwayFromZero(
             members.reduce((sum, member) => sum + member.ratingValue, 0) /
@@ -316,25 +319,6 @@ export class TicketQueue {
         this.inFlightCreateRequests.delete(normalized.requestId);
       }
     }
-  }
-
-  /** 構成員の現在のレートを D1 から読み込み、キュー投入時点で凍結します。 */
-  private async snapshotMemberRatings(
-    pool: PoolRow,
-    memberIds: readonly string[],
-    configuration: MatchmakingTicketCreationOptions["ratingConfiguration"],
-  ): Promise<readonly MatchmakingTicketMember[]> {
-    const members: MatchmakingTicketMember[] = [];
-    for (const memberId of memberIds) {
-      const rating = await getRating(
-        this.env.FLARE_LOBBY_DB,
-        toPool(pool),
-        memberId,
-        configuration,
-      );
-      members.push(Object.freeze({ id: memberId, ratingValue: rating.value }));
-    }
-    return members;
   }
 
   public async cancelTicket(

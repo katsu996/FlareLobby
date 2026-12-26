@@ -402,6 +402,15 @@ export class RoomPersistence {
       .toArray()[0];
   }
 
+  public removeParticipant(participantId: string): void {
+    this.invalidateResumeSessions(participantId);
+    this.cancelDisconnectOperation(participantId);
+    this.deps.storage.sql.exec(
+      "DELETE FROM flarelobby_room_participants WHERE participant_id = ?",
+      participantId,
+    );
+  }
+
   public invalidateResumeSessions(participantId: string): void {
     const now = new Date().toISOString();
     this.deps.storage.sql.exec(

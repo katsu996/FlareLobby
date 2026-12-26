@@ -365,15 +365,9 @@ async function createTicket<TApp extends AnyFlareLobbyApp>(
   ) {
     throw new FlareLobbyError("INVALID_PAYLOAD");
   }
-  const rating = (
-    await getStoredRating(
-      env.FLARE_LOBBY_DB,
-      pool,
-      authenticatedRequest.principal.playerId,
-      poolConfiguration.rating,
-    )
-  ).value;
   const requestedPartyId = readOptionalString(body.value["partyId"]);
+  // 既存 RPC は rating 必須。Party は構成凍結後に全員分の D1 平均で必ず置き換える。
+  let rating = 0;
   if (requestedPartyId !== undefined) {
     const partyStub = env.FLARE_LOBBY_PARTIES.getByName(requestedPartyId);
     const snapshot = await partyStub.getSnapshot({
@@ -387,6 +381,15 @@ async function createTicket<TApp extends AnyFlareLobbyApp>(
     ) {
       return createErrorResponse(new FlareLobbyError("FORBIDDEN"));
     }
+  } else {
+    rating = (
+      await getStoredRating(
+        env.FLARE_LOBBY_DB,
+        pool,
+        authenticatedRequest.principal.playerId,
+        poolConfiguration.rating,
+      )
+    ).value;
   }
   const options = {
     gatewayPrincipal: authenticatedRequest.gatewayPrincipal,

@@ -317,12 +317,19 @@ export async function readValidatedJsonBody<TValue>(
   maxBytes: number,
   validator: FlareLobbyInputValidator<TValue>,
 ): Promise<ProtocolResult<TValue>> {
+  const parsed = await readJsonBody(request, maxBytes);
+  return parsed.ok ? validateInput(parsed.value, validator) : parsed;
+}
+
+/** Party の省略可能な本文だけは空バイト列を空オブジェクトとして扱う。 */
+export async function readJsonBody(
+  request: Request,
+  maxBytes: number,
+  emptyAsObject = false,
+): Promise<ProtocolResult<unknown>> {
   const bytes = await readRequestBodyWithinLimit(request, maxBytes);
-
-  if (!bytes.ok) {
-    return bytes;
-  }
-
+  if (!bytes.ok) return bytes;
+  if (emptyAsObject && bytes.value.length === 0) return protocolSuccess({});
   let value: unknown;
 
   try {
@@ -335,7 +342,7 @@ export async function readValidatedJsonBody<TValue>(
     return protocolFailure("INVALID_MESSAGE");
   }
 
-  return validateInput(value, validator);
+  return protocolSuccess(value);
 }
 
 /** Query を共通の検証関数へ渡し、不正値を安定した公開エラーへ変換します。 */

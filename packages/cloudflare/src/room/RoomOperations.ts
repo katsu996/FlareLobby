@@ -1,4 +1,5 @@
 import type { RoomPersistence } from "./RoomPersistence.js";
+import { writeRoomState } from "./RoomStateMachine.js";
 import { FlareLobbyError } from "@flarelobby/core";
 import type { RoomSnapshot } from "@flarelobby/core";
 import type {
@@ -16,7 +17,6 @@ import type {
   ParticipantRow,
 } from "./RoomTypes.js";
 import {
-  ROOM_RETENTION_OPERATION_ID,
   ROOM_SET_READY_COMMAND,
   ROOM_SELECT_TEAM_COMMAND,
   ROOM_UPDATE_SETTINGS_COMMAND,
@@ -44,6 +44,16 @@ import {
   assertWaitingRoom,
 } from "./RoomAuth.js";
 
+// 実行時に補った現在時刻は再送の同一性に含めない。
+function stateOperationRequest(
+  options: RoomStartMatchOptions | RoomCloseOptions,
+) {
+  return normalizeOperationRequest(options.requestId, options.requestPayload, {
+    participantId: options.participantId,
+    ...(options.at === undefined ? {} : { at: options.at }),
+  });
+}
+
 /**
  * Room 操作の依存インターフェース。
  * Durable Object から必要な機能を抽象化し、テスタビリティを確保。
@@ -59,8 +69,7 @@ export interface RoomOperationsDependencies {
     | "readParticipantById"
     | "setHost"
     | "readParticipantByPlayerId"
-    | "invalidateResumeSessions"
-    | "cancelDisconnectOperation"
+    | "removeParticipant"
     | "readPlayerCounts"
     | "synchronizeAlarm"
   >;
@@ -339,12 +348,7 @@ export class RoomOperations {
       });
     }
 
-    this.deps.exec(
-      "DELETE FROM flarelobby_room_participants WHERE participant_id = ?",
-      target.participantId,
-    );
-    this.deps.persistence.invalidateResumeSessions(target.participantId);
-    this.deps.persistence.cancelDisconnectOperation(target.participantId);
+    this.deps.persistence.removeParticipant(target.participantId);
     this.deps.persistence.incrementRevision(actor.room.revision);
 
     const snapshot = this.deps.persistence.readRequiredSnapshot();
@@ -364,11 +368,7 @@ export class RoomOperations {
   ): Promise<RoomOperationResult> {
     const normalized = normalizeStartMatchOptions(options);
     const actor = await this.deps.authenticateHost(normalized);
-    const request = normalizeOperationRequest(
-      normalized.requestId,
-      normalized.requestPayload,
-      { participantId: normalized.participantId, at: normalized.at },
-    );
+    const request = stateOperationRequest(options);
     const existing = this.deps.persistence.restoreOperationResult(
       request,
       ROOM_START_MATCH_COMMAND,
@@ -402,21 +402,21 @@ export class RoomOperations {
     // 公開状態遷移の規約に従い、開始操作の内部で準備中を経由します。
     // 2 つの SQL 更新には await を挟まないため、外部からは一つの原子的な
     // Room 操作として観測されます。
-    this.deps.exec(
-      `UPDATE flarelobby_rooms
-       SET state = 'preparing', state_started_at = ?, revision = ?
-       WHERE singleton_id = 1`,
+    writeRoomState(
+      this.deps,
+      "preparing",
       startedAt,
       preparationRevision,
+      null,
     );
     const preparingSnapshot = this.deps.persistence.readRequiredSnapshot();
     this.deps.broadcastRoomSnapshot(preparingSnapshot);
-    this.deps.exec(
-      `UPDATE flarelobby_rooms
-       SET state = 'in_progress', state_started_at = ?, revision = ?
-       WHERE singleton_id = 1`,
+    writeRoomState(
+      this.deps,
+      "in_progress",
       startedAt,
       preparationRevision + 1,
+      null,
     );
 
     const snapshot = this.deps.persistence.readRequiredSnapshot();
@@ -434,11 +434,7 @@ export class RoomOperations {
   public async close(options: RoomCloseOptions): Promise<RoomOperationResult> {
     const normalized = normalizeCloseOptions(options);
     const actor = await this.deps.authenticateHost(normalized);
-    const request = normalizeOperationRequest(
-      normalized.requestId,
-      normalized.requestPayload,
-      { participantId: normalized.participantId, at: normalized.at },
-    );
+    const request = stateOperationRequest(options);
     const existing = this.deps.persistence.restoreOperationResult(
       request,
       ROOM_CLOSE_COMMAND,
@@ -458,25 +454,11 @@ export class RoomOperations {
       });
     }
 
-    this.deps.exec(
-      `UPDATE flarelobby_rooms
-       SET state = 'finished', state_started_at = ?, revision = ?
-       WHERE singleton_id = 1`,
+    writeRoomState(
+      this.deps,
+      "finished",
       normalized.at,
       actor.room.revision + 1,
-    );
-    this.deps.exec(
-      `INSERT INTO flarelobby_room_scheduled_operations (
-        operation_id,
-        due_at,
-        kind,
-        payload_json
-      ) VALUES (?, ?, 'room_retention', '{}')
-      ON CONFLICT(operation_id) DO UPDATE SET
-        due_at = excluded.due_at,
-        kind = excluded.kind,
-        payload_json = excluded.payload_json`,
-      ROOM_RETENTION_OPERATION_ID,
       retentionDueAt,
     );
 

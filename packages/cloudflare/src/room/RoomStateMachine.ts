@@ -142,17 +142,37 @@ export async function executeTransition(
     retentionDueAt = dueAt;
   }
 
-  const nextRevision = room.revision + 1;
-  const stateStartedAt = transition.status === "waiting" ? null : transition.at;
-
-  context.exec(
-    `UPDATE flarelobby_rooms
-     SET state = ?,
-         state_started_at = ?,
-         revision = ?
-     WHERE singleton_id = 1`,
+  writeRoomState(
+    context,
     transition.status,
-    stateStartedAt,
+    transition.at,
+    room.revision + 1,
+    retentionDueAt,
+  );
+  await context.synchronizeAlarm();
+
+  const snapshot = context.readSnapshot();
+  if (snapshot === null) {
+    throw new FlareLobbyError("CONNECTION_FAILED");
+  }
+
+  context.broadcastRoomSnapshot(snapshot);
+  await context.enqueueCustomRoomIndexSync();
+
+  return { snapshot, retentionDueAt };
+}
+
+export function writeRoomState(
+  context: Pick<TransitionContext, "exec">,
+  status: RoomStatus,
+  at: Timestamp,
+  nextRevision: number,
+  retentionDueAt: number | null,
+): void {
+  context.exec(
+    `UPDATE flarelobby_rooms SET state = ?, state_started_at = ?, revision = ? WHERE singleton_id = 1`,
+    status,
+    status === "waiting" ? null : at,
     nextRevision,
   );
 
@@ -172,16 +192,4 @@ export async function executeTransition(
       retentionDueAt,
     );
   }
-
-  await context.synchronizeAlarm();
-
-  const snapshot = context.readSnapshot();
-  if (snapshot === null) {
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-
-  context.broadcastRoomSnapshot(snapshot);
-  await context.enqueueCustomRoomIndexSync();
-
-  return { snapshot, retentionDueAt };
 }

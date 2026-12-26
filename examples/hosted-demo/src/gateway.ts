@@ -7,7 +7,7 @@
 import { defineFlareLobby } from "@flarelobby/cloudflare";
 import type { FlareLobbyApp } from "@flarelobby/core";
 import { authenticateHostedDemoRequest } from "./auth.js";
-import { HOSTED_RANKED_POOL_ID } from "./rps.js";
+import { DEMO_RANKED_POOL_ID } from "@flarelobby/example-rps";
 
 export type HostedDemoApp = FlareLobbyApp<
   { map: "forest" | "desert" },
@@ -25,7 +25,7 @@ export function createHostedDemoGateway(supabaseUrl: string) {
     },
     matchmakingPools: [
       {
-        id: HOSTED_RANKED_POOL_ID,
+        id: DEMO_RANKED_POOL_ID,
         gameId: "hosted-demo",
         seasonId: "season-1",
         mode: "ranked-1v1",

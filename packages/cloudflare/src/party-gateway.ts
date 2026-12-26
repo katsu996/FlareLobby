@@ -6,6 +6,7 @@ import type { FlareLobbyBindings, FlareLobbyConfiguration } from "./config.js";
 import {
   authenticateGatewayRequest,
   createErrorResponse,
+  readJsonBody,
   readWebSocketJoinToken,
 } from "./security.js";
 import type {
@@ -323,31 +324,13 @@ async function parsePartyJsonBody(
   request: Request,
   maxBytes: number,
 ): Promise<Record<string, unknown>> {
-  const bytes = new Uint8Array(await request.arrayBuffer());
-  if (bytes.byteLength > maxBytes) {
-    throw new FlareLobbyError("INVALID_MESSAGE");
+  const result = await readJsonBody(request, maxBytes, true);
+  if (!result.ok) throw result.error;
+  const parsed = result.value;
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new FlareLobbyError("INVALID_PAYLOAD");
   }
-  if (bytes.byteLength === 0) {
-    return {};
-  }
-  try {
-    const parsed: unknown = JSON.parse(
-      new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes),
-    );
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      Array.isArray(parsed)
-    ) {
-      throw new FlareLobbyError("INVALID_PAYLOAD");
-    }
-    return parsed as Record<string, unknown>;
-  } catch (error) {
-    if (error instanceof FlareLobbyError) {
-      throw error;
-    }
-    throw new FlareLobbyError("INVALID_MESSAGE");
-  }
+  return parsed as Record<string, unknown>;
 }
 
 function readRequiredString(

@@ -239,6 +239,9 @@ importers:
       '@flarelobby/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@flarelobby/example-rps':
+        specifier: workspace:*
+        version: link:../shared
       '@supabase/supabase-js':
         specifier: 2.116.0
         version: 2.116.0
@@ -267,6 +270,9 @@ importers:
       '@flarelobby/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@flarelobby/example-rps':
+        specifier: workspace:*
+        version: link:../shared
     devDependencies:
       esbuild:
         specifier: 0.28.1
@@ -274,6 +280,15 @@ importers:
       vitest:
         specifier: 4.1.10
         version: 4.1.10(@types/node@26.5.0)(@vitest/coverage-istanbul@4.1.10)(@vitest/coverage-v8@4.1.10)(vite@8.2.1(@types/node@26.5.0)(esbuild@0.28.1)(jiti@2.7.0)(yaml@2.9.1))
+
+  examples/shared:
+    dependencies:
+      '@flarelobby/cloudflare':
+        specifier: workspace:*
+        version: link:../../packages/cloudflare
+      '@flarelobby/core':
+        specifier: workspace:*
+        version: link:../../packages/core
 
   packages/client:
     dependencies:

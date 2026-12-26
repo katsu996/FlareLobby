@@ -111,7 +111,7 @@ pnpm --filter @flarelobby/cloudflare exec wrangler d1 migrations apply flarelobb
 pnpm --filter @flarelobby/cloudflare exec wrangler d1 migrations apply flarelobby-production --env production --remote
 ```
 
-`migrations/0002_rating.sql` は `src/rating.ts` の `RATING_SCHEMA_STATEMENTS`
+`migrations/0002_rating.sql` は `src/rating-schema.ts` の `RATING_SCHEMA_STATEMENTS`
 と同じスキーマを宣言しています。両者は
 `pnpm check:rating-schema`（`scripts/verify-rating-schema.mjs`）で整合性を
 検証するため、片方だけを変更すると検証が失敗します。

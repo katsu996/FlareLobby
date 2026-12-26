@@ -7,7 +7,7 @@ export type RpsMove = (typeof RPS_MOVES)[number];
 
 export type RpsOutcome = "win" | "draw" | "lose";
 
-const RPS_RESULT_ID_PREFIX = "demo-rps-result:";
+export type Demo = "demo" | "hosted";
 
 /** じゃんけんの勝敗を A 側の得点（1 / 0.5 / 0）で返します。 */
 export function resolveRpsResult(moveA: RpsMove, moveB: RpsMove): RatingResult {
@@ -36,8 +36,8 @@ export function getRpsOutcome(
 }
 
 /** 同じ Match の結果再送を一つの結果行へ収束させる識別子です。 */
-export function createRpsResultId(matchId: string): string {
-  return `${RPS_RESULT_ID_PREFIX}${matchId}`;
+export function createRpsResultId(demo: Demo, matchId: string): string {
+  return `${demo}-rps-result:${matchId}`;
 }
 
 export function isRpsMove(value: unknown): value is RpsMove {

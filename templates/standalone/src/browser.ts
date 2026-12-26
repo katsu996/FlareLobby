@@ -1,4 +1,5 @@
 import { createFlareLobbyClient } from "@flarelobby/client";
+import { FlareLobbyError } from "@flarelobby/core";
 import type {
   FlareLobbyClient,
   HostRoom,
@@ -87,6 +88,7 @@ function getClient(): StandaloneClient {
 
 async function createRoom(): Promise<void> {
   try {
+    await cancelQueue(false);
     await leaveRoom(false);
     const room = await getClient().createCustomRoom({
       requestId: crypto.randomUUID(),
@@ -105,6 +107,7 @@ async function createRoom(): Promise<void> {
 
 async function joinRoom(): Promise<void> {
   try {
+    await cancelQueue(false);
     await leaveRoom(false);
     const code = element<HTMLInputElement>("invitation-code")
       .value.trim()
@@ -168,10 +171,22 @@ async function joinQueue(): Promise<void> {
     });
     activeTicket = ticket;
     log(`1v1キューに参加: ${ticket.id}`);
-    const room = await ticket.waitForMatch();
-    activeTicket = undefined;
-    activeRoom = room;
-    log(`対戦成立: ${room.snapshot.room.id}`);
+    // 成立待ちの間も取消操作を実行できるよう、待機は直列化の対象外にする。
+    void ticket
+      .waitForMatch()
+      .then((room) => {
+        if (activeTicket !== ticket) return;
+        activeTicket = undefined;
+        activeRoom = room;
+        log(`対戦成立: ${room.snapshot.room.id}`);
+      })
+      .catch((error: unknown) => {
+        if (activeTicket !== ticket) return;
+        activeTicket = undefined;
+        if (!(error instanceof FlareLobbyError && error.code === "CANCELLED")) {
+          log(`対戦待機に失敗: ${toMessage(error)}`);
+        }
+      });
   } catch (error) {
     activeTicket = undefined;
     log(`キュー参加に失敗: ${toMessage(error)}`);

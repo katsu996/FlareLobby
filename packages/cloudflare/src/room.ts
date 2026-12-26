@@ -36,7 +36,7 @@ import {
 } from "./custom-room-index.js";
 import { DEFAULT_DISCONNECT_GRACE_PERIOD_MS } from "./room-constants.js";
 import type { IRoomDurableObject } from "./room/IRoom.js";
-import { executeTransition } from "./room/RoomStateMachine.js";
+import { executeTransition, writeRoomState } from "./room/RoomStateMachine.js";
 import type {
   RoomWebSocketAttachment,
   RoomInitializationOptions,
@@ -64,7 +64,6 @@ import type {
   ScheduledOperationRow,
 } from "./room/RoomTypes.js";
 import {
-  ROOM_RETENTION_OPERATION_ID,
   ROOM_INDEX_UPSERT_OPERATION_KIND,
   ROOM_INDEX_DELETE_OPERATION_KIND,
   GAME_MESSAGE_EVENT,
@@ -659,67 +658,12 @@ export class RoomDurableObject
       throw new FlareLobbyError("FORBIDDEN");
     }
 
-    const hostIsLeaving = room.hostParticipantId === participant.participantId;
-    const successor = hostIsLeaving
-      ? this.persistence.readOldestPlayerParticipant(participant.participantId)
-      : undefined;
-
-    this.persistence.invalidateResumeSessions(participant.participantId);
-    this.persistence.cancelDisconnectOperation(participant.participantId);
-
-    this.ctx.storage.sql.exec(
-      "DELETE FROM flarelobby_room_participants WHERE participant_id = ?",
-      participant.participantId,
-    );
-
-    if (successor !== undefined) {
-      this.persistence.setHost(successor);
-    } else if (
-      hostIsLeaving ||
-      (room.kind === "match" && this.persistence.readPlayerCounts().total === 0)
-    ) {
-      // 移譲先がいない Room は、残った観戦者だけを保持したまま閉鎖します。
-      // 退出したホストを履歴上の host として一時的に残すことで、既存の
-      // CustomRoomSnapshot 契約（host は必須）を壊さず、保持期限後に削除できます。
-      const finishedAt = new Date().toISOString();
-      const dueAt = Date.parse(finishedAt) + room.finishedRoomRetentionMs;
-
-      if (!Number.isSafeInteger(dueAt)) {
-        throw new FlareLobbyError("INVALID_PAYLOAD", {
-          message: "終了時刻と保持期間から安全な期限を計算できません。",
-        });
-      }
-
-      this.ctx.storage.sql.exec(
-        `UPDATE flarelobby_rooms
-         SET state = 'finished', state_started_at = ?
-         WHERE singleton_id = 1`,
-        finishedAt,
-      );
-      this.ctx.storage.sql.exec(
-        `INSERT INTO flarelobby_room_scheduled_operations (
-          operation_id,
-          due_at,
-          kind,
-          payload_json
-        ) VALUES (?, ?, 'room_retention', '{}')
-        ON CONFLICT(operation_id) DO UPDATE SET
-          due_at = excluded.due_at,
-          kind = excluded.kind,
-          payload_json = excluded.payload_json`,
-        ROOM_RETENTION_OPERATION_ID,
-        dueAt,
-      );
+    if (!this.applyDeparture(room, participant)) {
+      throw new FlareLobbyError("INVALID_PAYLOAD", {
+        message: "終了時刻と保持期間から安全な期限を計算できません。",
+      });
     }
-
-    this.persistence.incrementRevision(room.revision);
-
-    const snapshot = this.persistence.readSnapshot();
-
-    /* istanbul ignore next -- 直前に書き込んだ状態を読むため、欠落は起きない防御です。 */
-    if (snapshot === null) {
-      throw new FlareLobbyError("CONNECTION_FAILED");
-    }
+    const snapshot = this.persistence.readRequiredSnapshot();
 
     const result: RoomParticipantLeaveResult = {
       participantId: participant.participantId,
@@ -1164,70 +1108,43 @@ export class RoomDurableObject
       return "deferred";
     }
 
-    const successor =
-      room.hostParticipantId === participant.participantId
-        ? this.persistence.readOldestPlayerParticipant(
-            participant.participantId,
-          )
-        : undefined;
+    if (!this.applyDeparture(room, participant)) return "noop";
+    this.broadcastRoomSnapshot(this.persistence.readRequiredSnapshot());
+    return "removed";
+  }
+
+  /** 退出・切断回収とも、削除する前に移譲先と保持期限を確定する。 */
+  private applyDeparture(room: RoomRow, participant: ParticipantRow): boolean {
     const hostIsLeaving = room.hostParticipantId === participant.participantId;
+    const successor = hostIsLeaving
+      ? this.persistence.readOldestPlayerParticipant(participant.participantId)
+      : undefined;
     const finishedAt = new Date().toISOString();
     const retentionDueAt =
       (hostIsLeaving && successor === undefined) ||
-      (room.kind === "match" && this.persistence.readPlayerCounts().total === 1)
+      (room.kind === "match" &&
+        participant.kind === "player" &&
+        this.persistence.readPlayerCounts().total === 1)
         ? Date.parse(finishedAt) + room.finishedRoomRetentionMs
         : undefined;
 
-    if (retentionDueAt !== undefined && !Number.isSafeInteger(retentionDueAt)) {
-      return "noop";
-    }
-
-    this.persistence.invalidateResumeSessions(participant.participantId);
-    this.persistence.cancelDisconnectOperation(participant.participantId);
-    this.ctx.storage.sql.exec(
-      "DELETE FROM flarelobby_room_participants WHERE participant_id = ?",
-      participant.participantId,
-    );
-
-    if (successor !== undefined) {
-      this.persistence.setHost(successor);
-    } else if (retentionDueAt !== undefined) {
-      this.ctx.storage.sql.exec(
-        `UPDATE flarelobby_rooms
-         SET state = 'finished', state_started_at = ?, revision = ?
-         WHERE singleton_id = 1`,
+    if (retentionDueAt !== undefined && !Number.isSafeInteger(retentionDueAt))
+      return false;
+    this.persistence.removeParticipant(participant.participantId);
+    if (successor !== undefined) this.persistence.setHost(successor);
+    if (retentionDueAt !== undefined) {
+      // 移譲先がない場合は終了後も履歴上の host を保持する。
+      writeRoomState(
+        this.ctx.storage.sql,
+        "finished",
         finishedAt,
         room.revision + 1,
-      );
-      this.ctx.storage.sql.exec(
-        `INSERT INTO flarelobby_room_scheduled_operations (
-          operation_id,
-          due_at,
-          kind,
-          payload_json
-        ) VALUES (?, ?, 'room_retention', '{}')
-        ON CONFLICT(operation_id) DO UPDATE SET
-          due_at = excluded.due_at,
-          kind = excluded.kind,
-          payload_json = excluded.payload_json`,
-        ROOM_RETENTION_OPERATION_ID,
         retentionDueAt,
       );
     } else {
       this.persistence.incrementRevision(room.revision);
     }
-
-    if (successor !== undefined) {
-      this.persistence.incrementRevision(room.revision);
-    }
-
-    const snapshot = this.persistence.readSnapshot();
-
-    if (snapshot !== null) {
-      this.broadcastRoomSnapshot(snapshot);
-    }
-
-    return "removed";
+    return true;
   }
 
   private async dispatchGameMessage(

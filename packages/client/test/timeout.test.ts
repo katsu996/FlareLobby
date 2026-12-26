@@ -104,6 +104,62 @@ describe("client timeout", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([null, 500])(
+    "応答待ちの requestId を上書きしない (timeoutMs=%s)",
+    async (timeoutMs) => {
+      const client = createFlareLobbyClient({
+        endpoint: "https://example.test",
+        getAccessToken: () => "token",
+        webSocket: fakeWebSocketConstructor,
+      });
+      const connection = await client.connect("/ws");
+      const options = { requestId: "same", timeoutMs };
+      const first = connection.send("room.ping", {}, options);
+      const second = connection.send("room.ping", {}, options);
+      const socket = FakeWebSocket.instances[0]!;
+      socket.receive(
+        JSON.stringify({
+          protocolVersion: 1,
+          kind: "success",
+          requestId: "same",
+          payload: true,
+        }),
+      );
+      await expect(second).rejects.toMatchObject({
+        code: "CONFLICT",
+        requestId: "same",
+      });
+      await expect(first).resolves.toBe(true);
+      expect(socket.sent).toHaveLength(1);
+      const retry = connection.send("room.ping", {}, options);
+      connection.close();
+      await expect(retry).rejects.toMatchObject({ code: "CANCELLED" });
+      expect(vi.getTimerCount()).toBe(0);
+      client.dispose();
+    },
+  );
+
+  it.each(["abort", "dispose"])(
+    "期限なしの接続もトークン取得中に %s で終了する",
+    async (action) => {
+      const token = deferred<string>();
+      const client = createFlareLobbyClient({
+        endpoint: "https://example.test",
+        getAccessToken: () => token.promise,
+        webSocket: fakeWebSocketConstructor,
+      });
+      const controller = new AbortController();
+      const pending = client.connect("/ws", { signal: controller.signal });
+      if (action === "abort") controller.abort();
+      else client.dispose();
+      await expect(pending).rejects.toMatchObject({ code: "CANCELLED" });
+      token.resolve("late");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(FakeWebSocket.instances).toHaveLength(0);
+      client.dispose();
+    },
+  );
+
   it("初期値・個別上書き・null・不正値を実行時に検証する", async () => {
     // 不正な既定値は構築時に INVALID_PAYLOAD になる。
     for (const invalid of [

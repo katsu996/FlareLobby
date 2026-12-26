@@ -55,7 +55,7 @@ ID の別名は `PlayerId`、`PrincipalId`、`RoomId`、`InvitationCode`、`Part
 | `getMatchmakingSearchWidth(policy, waitingTimeMs)`              | Policy、待機時間 ms                              | 現在のレート検索幅。段階境界は新しい段階を使う                                                     |
 | `getNextMatchmakingSearchAt(policy, queuedAt, now)`             | Policy、開始時刻、現在 ms                        | 次の段階の epoch ms、最終段階後は `null`                                                           |
 | `evaluateMatchCandidate(first, second, options)`                | 2 `MatchmakingSearchTicket`、`now` と任意 Policy | 成立可能なら `MatchmakingCandidateEvaluation`、Pool/リージョン/幅外などは `null`                   |
-| `selectMatchCandidates(tickets, options)`                       | Ticket 配列、`now`、任意上限                     | 品質順に選んだ候補配列。1 チケットを複数候補へ選ばない                                             |
+| `selectMatchCandidates(tickets, options)`                       | Ticket 配列、`now`、任意上限                     | 待機順の先頭 `maxTicketsPerSearch` 件から品質順に選択。同じチケットを複数候補へ選ばない            |
 | `findBestMatchCandidate(tickets, options)`                      | Ticket 配列、検索オプション                      | 最良の候補評価または `null`                                                                        |
 | `compareMatchCandidateQuality(left, right)`                     | 2 `MatchmakingCandidateQuality`                  | 品質順の比較数値                                                                                   |
 | `evaluateMatchmakingCandidate` / `findBestMatchmakingCandidate` | 上記関数の別名                                   | 同じ引数・戻り値                                                                                   |
@@ -159,6 +159,7 @@ retryAfterSeconds?: number })`、公開プロパティは
 自動再送しません。処理結果が不明なら同じ `requestId` で確認します。
 `FlareLobbyWebSocketConnection` は `closed`、`send(command, payload, options?)`
 （`Promise<T>`）、`onEvent()`、`onClose()`、`close()` を提供します。
+同じ接続で応答待ちの `requestId` を再度指定すると、後の `send()` だけが `CONFLICT` で失敗します。
 
 HTTP の非成功応答は本文が JSON・非 JSON・空・不正のいずれでも
 `FlareLobbyError` へ `httpStatus` を保持し、有効な `Retry-After` があれば
@@ -200,6 +201,8 @@ HTTP の非成功応答は本文が JSON・非 JSON・空・不正のいずれ�
 | `HostRoom.startMatch(options?)`                  | 任意 `at`、request/signal                       | `Promise<RoomSnapshot>`。開始条件を検証                      |
 | `HostRoom.close(options?)`                       | 任意 `at`、request/signal                       | `Promise<RoomSnapshot>`。`finished` へ遷移                   |
 | `SpectatorRoom.leave(options?)`                  | request/signal                                  | `Promise<RoomSnapshot>`。プレイヤー操作は持たない            |
+
+`startMatch` と `close` を同じ `requestId` で再送する場合、`at` は初回と同じ値を指定するか、初回・再送とも省略します。省略時は初回の実行時刻を含む結果が返ります。
 
 `RoomReconnectOptions` は `maxAttempts?`、`baseDelayMs?`、`maxDelayMs?`、`jitterRatio?`
 です。`RoomGameMessage` は `name`、型付き `payload`、任意 `sender`（participantId/role）、
@@ -295,7 +298,7 @@ CORS はサーバー側認可の代替ではありません。認可は `authori
 | `POST /v1/parties/{partyId}/leave`                                                | メンバー                         | `requestId?`                                                                                | `{ dissolved }`                  |
 | `POST /v1/parties/{partyId}/transfer-leadership`                                  | リーダー                         | `requestId`、`playerId`                                                                     | `{ party }`                      |
 | `POST /v1/parties/{partyId}/dissolve`                                             | リーダー                         | `requestId?`                                                                                | `{ party }`                      |
-| `GET /v1/parties/{partyId}/events` と `/events/ws`                                | メンバー                         | `afterSequence?`、WebSocket                                                                 | Party Event 配列                 |
+| `GET /v1/parties/{partyId}/events` と `/events/ws`                                | メンバー                         | `after?`、WebSocket                                                                         | Party Event 配列                 |
 
 エンドポイントの `poolId`、`roomId`、`ticketId`、`matchId` は URL エンコードします。
 一覧は D1 の投影で一時的に古くなるため、参加の定員・状態は Room Durable Object が
@@ -367,6 +370,8 @@ Gateway は Match Pool Durable Object へ `MatchPoolGatewayStub` 契約で転送
 `DEFAULT_PARTY_MAX_SIZE`（5 人）、招待 TTL は `DEFAULT_PARTY_INVITE_TTL_MS`（10 分）、
 無活動掃除は `DEFAULT_PARTY_IDLE_TTL_MS`（24 時間）です。Gateway の入口は `handlePartyRequest`、
 WebSocket 判定は `getPartyWebSocketRoute` と `upgradePartyEventsWebSocket` です。
+イベントは直近 128 件を保持し、購読位置が古い場合は最新 Snapshot 付きの 1 件だけを返します。
+作成以外の操作の再送保証は 24 時間です。詳細は [Party ガイド](./party-guide.md#イベント) を参照してください。
 
 | メソッド                              | 引数                                        | 戻り値                                    |
 | ------------------------------------- | ------------------------------------------- | ----------------------------------------- |

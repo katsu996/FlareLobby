@@ -52,13 +52,14 @@
   リーダーの自発退出で残存が 2 以上ある場合は、最古参メンバーへ権限が移ります。
 - 24 時間（`DEFAULT_PARTY_IDLE_TTL_MS`）無活動のパーティーは Alarm で掃除されます。
   使用済・期限切れの招待も Alarm で削除されます。
+- 作成以外の操作結果は 24 時間再送できます。期限後の同じ `requestId` は新しい操作として扱われるため、再送せず現在の状態を確認してください。作成記録は同じ ID での再作成を防ぐため残します。
 
 ## イベント
 
 `created` / `member_joined` / `member_left` / `leader_transferred` /
-`invite_created` / `queue_started` / `queue_ended` / `dissolved` を配信します。
+`invite_created` / `invite_expired` / `queue_started` / `queue_ended` / `dissolved` を配信します。
 各イベントは完全 Snapshot を運び、`sequence` は単調増加します。
-`afterSequence` を指定した再接続で差分を取得できます。
+直近 128 件を保持し、指定した位置（HTTP / WebSocket は `?after=...`、RPC は `afterSequence`）より後のイベントを返します。履歴に欠落がある場合は最新イベント 1 件だけを返すため、その Snapshot で状態を置き換えてください。解散時は最終イベントのみ残します。
 
 ## 関連文書
 

@@ -106,7 +106,9 @@ export class MatchSearch {
       second === undefined ||
       firstId === secondId ||
       first.status !== "waiting" ||
-      second.status !== "waiting"
+      second.status !== "waiting" ||
+      first.expiresAtMs <= reservedAtMs ||
+      second.expiresAtMs <= reservedAtMs
     ) {
       return false;
     }

@@ -2,16 +2,16 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// src/rating.ts の RATING_SCHEMA_STATEMENTS と migrations/0002_rating.sql、
+// src/rating-schema.ts の RATING_SCHEMA_STATEMENTS と migrations/0002_rating.sql、
 // migrations/0004_team_rating.sql は同じ D1 スキーマを複数箇所に記述している。
 // どれか片方だけが更新された場合にドリフトを検出するため、一致を検証する。
-// さらに src/rating.ts の RATING_SCHEMA_UPGRADES（列追加）と
+// さらに src/rating-schema.ts の RATING_SCHEMA_UPGRADES（列追加）と
 // migrations/0005_rating_algorithm.sql の一致も検証する。
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const errors = [];
 
 const ratingSource = readFileSync(
-  resolve(root, "packages/cloudflare/src/rating.ts"),
+  resolve(root, "packages/cloudflare/src/rating-schema.ts"),
   "utf8",
 );
 const migrationSql = ["0002_rating.sql", "0004_team_rating.sql"]
@@ -37,7 +37,7 @@ const upgradesBlock = ratingSource.match(
 
 if (upgradesBlock === null) {
   errors.push(
-    "src/rating.ts で RATING_SCHEMA_UPGRADES 定義を検出できませんでした。",
+    "src/rating-schema.ts で RATING_SCHEMA_UPGRADES 定義を検出できませんでした。",
   );
 }
 
@@ -58,7 +58,7 @@ const upgradeMigrationStatements = upgradeSql
 
 if (upgradeSourceStatements.length === 0) {
   errors.push(
-    "src/rating.ts の RATING_SCHEMA_UPGRADES に列追加が含まれていません。",
+    "src/rating-schema.ts の RATING_SCHEMA_UPGRADES に列追加が含まれていません。",
   );
 }
 
@@ -74,7 +74,7 @@ if (
   upgradeSourceStatements.length !== upgradeMigrationStatements.length
 ) {
   errors.push(
-    `列追加のステートメント数が一致しません: src/rating.ts=${upgradeSourceStatements.length}, migrations/0005_rating_algorithm.sql=${upgradeMigrationStatements.length}`,
+    `列追加のステートメント数が一致しません: src/rating-schema.ts=${upgradeSourceStatements.length}, migrations/0005_rating_algorithm.sql=${upgradeMigrationStatements.length}`,
   );
 }
 
@@ -86,7 +86,7 @@ for (
 ) {
   if (upgradeSourceStatements[index] !== upgradeMigrationStatements[index]) {
     errors.push(
-      `${index + 1} 番目の列追加ステートメントが一致しません:\n  src/rating.ts: ${upgradeSourceStatements[index]}\n  migration : ${upgradeMigrationStatements[index]}`,
+      `${index + 1} 番目の列追加ステートメントが一致しません:\n  src/rating-schema.ts: ${upgradeSourceStatements[index]}\n  migration : ${upgradeMigrationStatements[index]}`,
     );
   }
 }
@@ -107,7 +107,7 @@ const migrationStatements = migrationSql
 
 if (sourceStatements.length === 0) {
   errors.push(
-    "src/rating.ts の RATING_SCHEMA_STATEMENTS に CREATE 文が含まれていません。",
+    "src/rating-schema.ts の RATING_SCHEMA_STATEMENTS に CREATE 文が含まれていません。",
   );
 }
 
@@ -123,7 +123,7 @@ if (
   sourceStatements.length !== migrationStatements.length
 ) {
   errors.push(
-    `ステートメント数が一致しません: src/rating.ts=${sourceStatements.length}, migrations/0002_rating.sql・0004_team_rating.sql=${migrationStatements.length}`,
+    `ステートメント数が一致しません: src/rating-schema.ts=${sourceStatements.length}, migrations/0002_rating.sql・0004_team_rating.sql=${migrationStatements.length}`,
   );
 }
 
@@ -134,7 +134,7 @@ const statementCount = Math.min(
 for (let index = 0; index < statementCount; index += 1) {
   if (sourceStatements[index] !== migrationStatements[index]) {
     errors.push(
-      `${index + 1} 番目のステートメントが一致しません:\n  src/rating.ts: ${sourceStatements[index]}\n  migrations/0002_rating.sql・0004_team_rating.sql: ${migrationStatements[index]}`,
+      `${index + 1} 番目のステートメントが一致しません:\n  src/rating-schema.ts: ${sourceStatements[index]}\n  migrations/0002_rating.sql・0004_team_rating.sql: ${migrationStatements[index]}`,
     );
   }
 }

@@ -51,7 +51,7 @@ export function throwIfAborted(signal: AbortSignal | undefined): void {
   }
 }
 
-/** タイムアウト指定時はトークン取得中も中止を監視し、遅れて完了した接続を登録しない。 */
+/** 期限の有無にかかわらずトークン取得中から中止を監視する。 */
 export function openWithTimeout<T extends { close(): void }>(
   timeoutMs: number | undefined,
   signal: AbortSignal | undefined,
@@ -77,9 +77,10 @@ export function openWithTimeout<T extends { close(): void }>(
     const cancel = (): void => fail(new FlareLobbyError("CANCELLED"));
     if (timeoutMs !== undefined) {
       timer = setTimeout(() => fail(new FlareLobbyError("TIMEOUT")), timeoutMs);
-      signal?.addEventListener("abort", cancel, { once: true });
-      dispose.addEventListener("abort", cancel, { once: true });
     }
+    signal?.addEventListener("abort", cancel, { once: true });
+    dispose.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted || dispose.aborted) return cancel();
     void open({
       check() {
         if (settled) throw new FlareLobbyError("CANCELLED");

@@ -6,6 +6,7 @@ import {
   PartyDurableObject,
 } from "../src/index.js";
 import type { GatewayPrincipalEnvelope } from "../src/index.js";
+import { PartyPersistence } from "../src/party/PartyPersistence.js";
 
 const TOKEN_SECRET = env.FLARE_LOBBY_TOKEN_SECRET;
 
@@ -1196,6 +1197,61 @@ describe("Party Durable Object の冪等性と境界", () => {
     ).toBe("CONFLICT");
   });
 
+  it("イベントを128件に制限し、古い購読位置には最新の完全な状態を返す", async () => {
+    const { stub, leader } = await createPartyWithLeader();
+    await runInDurableObject(stub, (_instance: PartyDurableObject, state) => {
+      state.storage.sql
+        .exec(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<130)
+        INSERT INTO flarelobby_party_events(type,snapshot_json,party_revision,occurred_at)
+        SELECT type,snapshot_json,party_revision,occurred_at FROM flarelobby_party_events,seq WHERE event_id=1`);
+    });
+    await stub.inviteMember({
+      gatewayPrincipal: leader,
+      requestId: "new",
+      playerId: "guest",
+    });
+    const get = (afterSequence: number) =>
+      stub.getEvents({ gatewayPrincipal: leader, afterSequence });
+    expect(await get(1)).toMatchObject([
+      {
+        sequence: 132,
+        snapshot: await stub.getSnapshot({ gatewayPrincipal: leader }),
+      },
+    ]);
+    expect(await get(4)).toHaveLength(128);
+    expect(await get(132)).toEqual([]);
+  });
+
+  it("解散後も Alarm で期限を過ぎた操作だけを削除し、作成記録と直近の再送結果を守る", async () => {
+    const { stub, leader } = await createPartyWithLeader();
+    await stub.inviteMember({
+      gatewayPrincipal: leader,
+      requestId: "old",
+      playerId: "guest",
+    });
+    const options = { gatewayPrincipal: leader, requestId: "end" };
+    const dissolved = await stub.dissolveParty(options);
+    await runInDurableObject(
+      stub,
+      async (instance: PartyDurableObject, state) => {
+        const sql = state.storage.sql;
+        sql.exec(
+          "UPDATE flarelobby_party_processed_commands SET created_at=0 WHERE request_id <> 'end'",
+        );
+        await instance.alarm();
+        expect(
+          sql
+            .exec(
+              "SELECT command FROM flarelobby_party_processed_commands ORDER BY command",
+            )
+            .toArray(),
+        ).toEqual([{ command: "party.create" }, { command: "party.dissolve" }]);
+        expect(await state.storage.getAlarm()).not.toBeNull();
+      },
+    );
+    expect(await stub.dissolveParty(options)).toEqual(dissolved);
+  });
+
   it("無活動パーティーは Alarm で解散する", async () => {
     const { stub, leader } = await createPartyWithLeader();
 
@@ -1259,22 +1315,16 @@ describe("Party 追加の分岐", () => {
       ),
     ).toBe("FORBIDDEN");
 
-    // 内部読み取りの未初期化分岐を直接呼ぶ。
-    const snapshot = await runInDurableObject(
-      stub,
-      async (instance: PartyDurableObject) =>
-        (instance as unknown as { readSnapshot(): unknown }).readSnapshot(),
-    );
-    expect(snapshot).toBeNull();
-    expect(
-      await errorOf(
-        runInDurableObject(stub, async (instance: PartyDurableObject) =>
-          (
-            instance as unknown as { requireSnapshot(): unknown }
-          ).requireSnapshot(),
-        ),
-      ),
-    ).toBe("CONNECTION_FAILED");
+    await runInDurableObject(stub, (_instance, state) => {
+      const store = new PartyPersistence(
+        state.storage.sql,
+        state.id.toString(),
+      );
+      expect(store.readSnapshot()).toBeNull();
+      expect(() => store.requireSnapshot()).toThrow(
+        expect.objectContaining({ code: "CONNECTION_FAILED" }),
+      );
+    });
   });
 
   it("既存メンバーへの招待は CONFLICT になる", async () => {

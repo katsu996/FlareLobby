@@ -10,8 +10,6 @@
   },
   "include": [
     "src/index.ts",
-    "src/rps.ts",
-    "src/rps-game.ts",
     "../../packages/cloudflare/worker-configuration.d.ts"
   ]
 }

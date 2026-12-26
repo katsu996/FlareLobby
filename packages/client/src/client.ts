@@ -42,7 +42,10 @@ import type {
 } from "./party.js";
 import { FlareLobbyWebSocketConnectionImpl } from "./connection/websocket.js";
 import { RawJsonEventConnectionImpl } from "./connection/event-stream.js";
-import { isNonEmptyString } from "./connection/socket.js";
+import {
+  isNonEmptyString,
+  createRequestId as requestIdFromFactory,
+} from "./internal.js";
 import {
   normalizeTimeoutOption,
   normalizeTimeoutDefault,
@@ -605,9 +608,7 @@ class FlareLobbyClientImpl<
         const connection = create(socket, () => connections.delete(connection));
         connections.add(connection);
         pending.track(connection);
-        await connection.waitForOpen(
-          timeoutMs === undefined ? options.signal : undefined,
-        );
+        await connection.waitForOpen();
         this.assertActive();
         return connection;
       },
@@ -732,7 +733,9 @@ class FlareLobbyClientImpl<
   ): RequestId | undefined {
     const requestId =
       options.requestId ??
-      (options.idempotent === true ? this.createRequestId() : undefined);
+      (options.idempotent === true
+        ? requestIdFromFactory(this.requestIdFactory)
+        : undefined);
 
     if (requestId !== undefined && !isNonEmptyString(requestId)) {
       throw new FlareLobbyError("INVALID_PAYLOAD", {
@@ -741,18 +744,6 @@ class FlareLobbyClientImpl<
     }
 
     return requestId;
-  }
-
-  private createRequestId(): RequestId {
-    try {
-      const requestId = this.requestIdFactory();
-      if (!isNonEmptyString(requestId)) {
-        throw new Error("invalid request id");
-      }
-      return requestId;
-    } catch {
-      throw new FlareLobbyError("CONNECTION_FAILED");
-    }
   }
 
   private async readAccessToken(): Promise<string> {

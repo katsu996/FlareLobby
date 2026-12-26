@@ -6,7 +6,7 @@ import {
   isRatingResult,
   isRpsMove,
   resolveRpsResult,
-} from "../src/rps-game.js";
+} from "@flarelobby/example-rps/game";
 
 describe("公開サンプルのじゃんけん判定", () => {
   it("全ての勝敗を A 側の ELO 結果へ変換する", () => {
@@ -31,7 +31,9 @@ describe("公開サンプルのじゃんけん判定", () => {
   });
 
   it("結果再送を収束させる識別子と入力検証を提供する", () => {
-    expect(createRpsResultId("match-1")).toBe("hosted-rps-result:match-1");
+    expect(createRpsResultId("hosted", "match-1")).toBe(
+      "hosted-rps-result:match-1",
+    );
     expect(isRpsMove("rock")).toBe(true);
     expect(isRpsMove("lizard")).toBe(false);
     expect(isRatingResult(1)).toBe(true);

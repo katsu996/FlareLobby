@@ -11,8 +11,6 @@
   "include": [
     "src/index.ts",
     "src/gateway.ts",
-    "src/rps.ts",
-    "src/rps-game.ts",
     "src/auth.ts",
     "src/invite.ts",
     "../../packages/cloudflare/worker-configuration.d.ts"
