@@ -327,37 +327,17 @@ export class RoomWebSocketHandler {
               snapshot.revision,
             )
           : null;
+        const snapshotEvent = this.deps.createRoomSnapshotEvent(snapshot, {
+          resumeToken,
+          resumeTokenExpiresAt,
+          participantId: participant.participantId,
+          role: participant.kind,
+          resumed: isResume,
+        });
         const messages =
-          replay === null || replay.useSnapshot
-            ? [
-                this.deps.createRoomSnapshotEvent(snapshot, {
-                  resumeToken,
-                  resumeTokenExpiresAt,
-                  participantId: participant.participantId,
-                  role: participant.kind,
-                  resumed: isResume,
-                }),
-              ]
-            : replay.events.length === 0
-              ? [
-                  this.deps.createRoomSnapshotEvent(snapshot, {
-                    resumeToken,
-                    resumeTokenExpiresAt,
-                    participantId: participant.participantId,
-                    role: participant.kind,
-                    resumed: true,
-                  }),
-                ]
-              : [
-                  ...replay.events,
-                  this.deps.createRoomSnapshotEvent(snapshot, {
-                    resumeToken,
-                    resumeTokenExpiresAt,
-                    participantId: participant.participantId,
-                    role: participant.kind,
-                    resumed: true,
-                  }),
-                ];
+          replay !== null && !replay.useSnapshot
+            ? [...replay.events, snapshotEvent]
+            : [snapshotEvent];
 
         if (
           !messages.every((message) =>

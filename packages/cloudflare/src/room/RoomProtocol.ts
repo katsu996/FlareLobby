@@ -6,6 +6,7 @@ import type {
   ProtocolResult,
   ServerEventEnvelope,
 } from "@flarelobby/core";
+import { isJsonObject } from "../json.js";
 import { FLARE_LOBBY_WEBSOCKET_PROTOCOL } from "../security.js";
 import type {
   RoomParticipantRole,
@@ -24,7 +25,6 @@ import {
 import {
   normalizeRequestIdentifier,
   isRoomParticipantRole,
-  isJsonObject,
   isRecord,
   isNonEmptyString,
   isPositiveSafeInteger,

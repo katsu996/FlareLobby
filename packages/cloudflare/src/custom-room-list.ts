@@ -1,4 +1,5 @@
 import { FlareLobbyError } from "@flarelobby/core";
+import { encodeBase64Url, decodeBase64Url } from "./base64url.js";
 import type {
   AnyFlareLobbyApp,
   FlareLobbyApp,
@@ -452,6 +453,15 @@ function toRoomSummary(record: CustomRoomIndexRecord): RoomSummary {
   });
 }
 
+// フィルターの UTF-8 バイト数によらずカーソルを上限内に収める。
+async function compactFingerprint(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return encodeBase64Url(new Uint8Array(digest));
+}
+
 async function encodeCursor(
   tokenSecret: string,
   position: { readonly createdAt: number; readonly roomId: string },
@@ -461,7 +471,7 @@ async function encodeCursor(
     version: CURSOR_VERSION,
     createdAt: position.createdAt,
     roomId: position.roomId,
-    fingerprint,
+    fingerprint: await compactFingerprint(fingerprint),
   };
   const encodedPayload = encodeBase64Url(
     new TextEncoder().encode(JSON.stringify(payload)),
@@ -502,7 +512,10 @@ async function decodeCursor(
   const expectedSignature = await signCursor(tokenSecret, encodedPayload);
   const actualSignature = decodeBase64Url(encodedSignature);
 
-  if (!constantTimeEqual(expectedSignature, actualSignature)) {
+  if (
+    actualSignature === null ||
+    !constantTimeEqual(expectedSignature, actualSignature)
+  ) {
     throw new FlareLobbyError("INVALID_PAYLOAD", {
       message: "cursor が正しくありません。",
     });
@@ -511,9 +524,9 @@ async function decodeCursor(
   let payload: unknown;
 
   try {
-    payload = JSON.parse(
-      new TextDecoder().decode(decodeBase64Url(encodedPayload)),
-    );
+    const bytes = decodeBase64Url(encodedPayload);
+    if (bytes === null) throw new FlareLobbyError("INVALID_PAYLOAD");
+    payload = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     throw new FlareLobbyError("INVALID_PAYLOAD", {
       message: "cursor が正しくありません。",
@@ -535,7 +548,10 @@ async function decodeCursor(
     payload["version"] !== CURSOR_VERSION ||
     createdAt === null ||
     roomId === null ||
-    payload["fingerprint"] !== expectedFingerprint
+    // 旧形式は検索条件の JSON をそのまま保持している。
+    (payload["fingerprint"] !== expectedFingerprint &&
+      payload["fingerprint"] !==
+        (await compactFingerprint(expectedFingerprint)))
   ) {
     throw new FlareLobbyError("INVALID_PAYLOAD", {
       message: "cursor が検索条件または一覧の形式と一致しません。",
@@ -573,36 +589,6 @@ async function signCursor(
   );
 
   return new Uint8Array(signature);
-}
-
-function encodeBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
-}
-
-function decodeBase64Url(value: string): Uint8Array {
-  if (!/^[A-Za-z0-9_-]+$/u.test(value)) {
-    throw new FlareLobbyError("INVALID_PAYLOAD", {
-      message: "cursor が正しくありません。",
-    });
-  }
-
-  try {
-    const binary = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
-    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
-  } catch {
-    throw new FlareLobbyError("INVALID_PAYLOAD", {
-      message: "cursor が正しくありません。",
-    });
-  }
 }
 
 function constantTimeEqual(left: Uint8Array, right: Uint8Array): boolean {

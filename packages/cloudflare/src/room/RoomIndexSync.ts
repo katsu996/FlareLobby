@@ -1,4 +1,5 @@
 import { FlareLobbyError } from "@flarelobby/core";
+import { isJsonObject } from "../json.js";
 import type { JsonValue } from "@flarelobby/core";
 import {
   CUSTOM_ROOM_INDEX_RETRY_DELAY_MS,
@@ -17,7 +18,6 @@ import {
   parseCustomRoomIndexRecord,
   readIndexString,
   parseJsonValue,
-  isJsonObject,
   isNonEmptyString,
 } from "./RoomInput.js";
 

@@ -6,6 +6,7 @@ import type {
   ProtocolResult,
   RoomId,
 } from "@flarelobby/core";
+import { encodeBase64Url, decodeBase64Url } from "./base64url.js";
 import { readObservabilityContext } from "./observability.js";
 import type { FlareLobbyObservabilityContext } from "./observability.js";
 
@@ -1058,50 +1059,6 @@ function createTokenNonce(): string {
   const bytes = new Uint8Array(24);
   crypto.getRandomValues(bytes);
   return encodeBase64Url(bytes);
-}
-
-function encodeBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
-}
-
-function decodeBase64Url(value: string): Uint8Array | null {
-  if (!/^[A-Za-z0-9_-]+$/u.test(value)) {
-    return null;
-  }
-
-  const padded = value
-    .replaceAll("-", "+")
-    .replaceAll("_", "/")
-    .padEnd(Math.ceil(value.length / 4) * 4, "=");
-
-  try {
-    const binary = atob(padded);
-    const bytes = new Uint8Array(binary.length);
-
-    for (let index = 0; index < binary.length; index += 1) {
-      const character = binary.codePointAt(index);
-
-      /* istanbul ignore next -- 範囲内アクセスは常に数値を返すため到達不能な防御です。 */
-      if (character === undefined) {
-        return null;
-      }
-
-      bytes[index] = character;
-    }
-
-    return bytes;
-  } catch {
-    return null;
-  }
 }
 
 function protocolSuccess<TValue>(value: TValue): ProtocolResult<TValue> {
