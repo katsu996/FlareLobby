@@ -32,7 +32,8 @@ pnpm --filter @flarelobby/example-local-demo dev
 | ランク対戦の手   | `POST /v1/demo/rps/matches/:matchId/move`              | Worker が認証済み参加者、成立済みMatch、手の変更不可を検証しD1へ保存 |
 | ELO表示          | `client.getRating("ranked-jp")`                        | D1 のレーティング正本から現在値を取得                                |
 
-ランク戦のブラウザは勝敗値を送信しません。各プレイヤーの手だけをWorkerへ送り、
+ランク戦では `authorizeMatchResult` を `false` に設定し、参加者からの勝敗の直接登録を
+`403 FORBIDDEN` で拒否します。ブラウザは各プレイヤーの手だけをWorkerへ送り、
 WorkerがMatch Poolの成立結果からA/Bプレイヤーを復元して勝敗を計算します。両者の
 手が揃った後に `registerMatchResult()` をサーバー側から呼び、結果識別子を
 `demo-rps-result:<matchId>` として固定します。そのため、同じ手や結果を再送しても

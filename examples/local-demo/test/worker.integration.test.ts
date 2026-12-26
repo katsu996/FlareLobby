@@ -83,7 +83,7 @@ describe("ローカルじゃんけんサンプルのWorker導線", () => {
     expect(join.body.roomId).toBe(create.body.roomId);
   });
 
-  it("2チケットを同じMatchへ接続し、結果再送を一度だけELOへ反映する", async () => {
+  it("参加者の結果申告を拒否し、手を再送しても勝敗を一度だけELOへ反映する", async () => {
     const first = await requestAs<TicketResponse>(
       "/v1/matchmaking/pools/ranked-jp/tickets",
       "sample-rank-a",
@@ -124,6 +124,17 @@ describe("ローカルじゃんけんサンプルのWorker導線", () => {
       "sample-rank-a",
     );
     expect(firstTicket.body.ticket.result?.matchId).toBe(secondMatchId);
+
+    const directResult = await requestAs(
+      `/v1/matchmaking/pools/ranked-jp/matches/${encodeURIComponent(secondMatchId)}/result`,
+      "sample-rank-a",
+      {
+        method: "POST",
+        body: JSON.stringify({ resultId: "client-result", result: 1 }),
+      },
+    );
+    expect(directResult.response.status).toBe(403);
+    expect(directResult.body).toMatchObject({ code: "FORBIDDEN" });
 
     const movePath = `/v1/demo/rps/matches/${encodeURIComponent(secondMatchId)}/move`;
     const firstMove = await requestAs<RpsResponse>(movePath, "sample-rank-a", {

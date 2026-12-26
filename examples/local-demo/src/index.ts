@@ -55,7 +55,8 @@ const lobby = defineFlareLobby<DemoApp>({
     authorizeJoin: () => true,
     authorizeSpectate: () => true,
     authorizeHostOperation: () => true,
-    authorizeMatchResult: () => true,
+    // 勝敗は両者の手が揃ったときに Worker 内でのみ登録する。
+    authorizeMatchResult: () => false,
   },
   inputLimits: {
     maxHttpRequestBytes: 16 * 1024,
