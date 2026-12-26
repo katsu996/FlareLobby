@@ -1,3 +1,4 @@
+import { isJsonObject } from "../json.js";
 import { FlareLobbyError } from "@flarelobby/core";
 import type {
   CustomRoom,
@@ -39,7 +40,6 @@ import {
   parseMatchmakingPool,
   parseJsonValue,
   deepFreeze,
-  isJsonObject,
   isNonEmptyString,
 } from "./RoomInput.js";
 

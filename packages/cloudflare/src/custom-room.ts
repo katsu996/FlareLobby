@@ -11,6 +11,8 @@ import type {
   RoomSnapshot,
 } from "@flarelobby/core";
 
+import { encodeBase64Url } from "./base64url.js";
+import { isJsonObject } from "./json.js";
 import { consumeRoomCreationRateLimit } from "./config.js";
 import {
   registerCustomRoomInvitation,
@@ -1338,69 +1340,6 @@ function toJsonObject(value: unknown): JsonObject {
   }
 
   return parsed;
-}
-
-function encodeBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
-}
-
-function isJsonObject(value: unknown): value is JsonObject {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    isJsonValue(value)
-  );
-}
-
-function isJsonValue(
-  value: unknown,
-  ancestors = new Set<object>(),
-): value is JsonValue {
-  if (
-    value === null ||
-    typeof value === "boolean" ||
-    typeof value === "string"
-  ) {
-    return true;
-  }
-
-  if (typeof value === "number") {
-    return Number.isFinite(value);
-  }
-
-  if (typeof value !== "object") {
-    /* istanbul ignore next -- JSON 由来の値のみ検証するため、非オブジェクトは起きない防御です。 */
-    return false;
-  }
-
-  if (ancestors.has(value)) {
-    /* istanbul ignore next -- JSON 由来の値のみ検証するため、循環参照は起きない防御です。 */
-    return false;
-  }
-
-  ancestors.add(value);
-
-  try {
-    if (Array.isArray(value)) {
-      return value.every((item) => isJsonValue(item, ancestors));
-    }
-
-    return Object.values(value as Record<string, unknown>).every((item) =>
-      isJsonValue(item, ancestors),
-    );
-  } finally {
-    ancestors.delete(value);
-  }
 }
 
 function isNonEmptyString(value: unknown): value is string {

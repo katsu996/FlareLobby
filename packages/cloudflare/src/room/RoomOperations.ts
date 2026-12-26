@@ -3,6 +3,7 @@ import { writeRoomState } from "./RoomStateMachine.js";
 import { FlareLobbyError } from "@flarelobby/core";
 import type { RoomSnapshot } from "@flarelobby/core";
 import type {
+  NormalizedOperationRequest,
   RoomParticipantOperationOptions,
   RoomSetReadyOptions,
   RoomSelectTeamOptions,
@@ -100,6 +101,19 @@ export interface RoomOperationsDependencies {
 export class RoomOperations {
   constructor(private readonly deps: RoomOperationsDependencies) {}
 
+  private commitOperation(
+    request: NormalizedOperationRequest,
+    command: string,
+  ): Promise<RoomOperationResult> {
+    const snapshot = this.deps.persistence.readRequiredSnapshot();
+    this.deps.broadcastRoomSnapshot(snapshot);
+    return this.deps.persistence.storeOperationResult(
+      request,
+      command,
+      snapshot,
+    );
+  }
+
   /** 自身の準備状態を変更します。 */
   public async setReady(
     options: RoomSetReadyOptions,
@@ -133,14 +147,7 @@ export class RoomOperations {
     );
     this.deps.persistence.incrementRevision(actor.room.revision);
 
-    const snapshot = this.deps.persistence.readRequiredSnapshot();
-    this.deps.broadcastRoomSnapshot(snapshot);
-
-    return this.deps.persistence.storeOperationResult(
-      request,
-      ROOM_SET_READY_COMMAND,
-      snapshot,
-    );
+    return this.commitOperation(request, ROOM_SET_READY_COMMAND);
   }
 
   /** 自身のチームを選択します。 */
@@ -186,14 +193,7 @@ export class RoomOperations {
     );
     this.deps.persistence.incrementRevision(actor.room.revision);
 
-    const snapshot = this.deps.persistence.readRequiredSnapshot();
-    this.deps.broadcastRoomSnapshot(snapshot);
-
-    return this.deps.persistence.storeOperationResult(
-      request,
-      ROOM_SELECT_TEAM_COMMAND,
-      snapshot,
-    );
+    return this.commitOperation(request, ROOM_SELECT_TEAM_COMMAND);
   }
 
   /** ルーム設定を更新します（ホスト専用）。 */
@@ -234,12 +234,9 @@ export class RoomOperations {
       actor.room.revision + 1,
     );
 
-    const snapshot = this.deps.persistence.readRequiredSnapshot();
-    this.deps.broadcastRoomSnapshot(snapshot);
-    const result = await this.deps.persistence.storeOperationResult(
+    const result = await this.commitOperation(
       request,
       ROOM_UPDATE_SETTINGS_COMMAND,
-      snapshot,
     );
     await this.deps.enqueueCustomRoomIndexSync();
     return result;
@@ -289,14 +286,7 @@ export class RoomOperations {
     this.deps.persistence.setHost(target);
     this.deps.persistence.incrementRevision(actor.room.revision);
 
-    const snapshot = this.deps.persistence.readRequiredSnapshot();
-    this.deps.broadcastRoomSnapshot(snapshot);
-
-    return this.deps.persistence.storeOperationResult(
-      request,
-      ROOM_TRANSFER_HOST_COMMAND,
-      snapshot,
-    );
+    return this.commitOperation(request, ROOM_TRANSFER_HOST_COMMAND);
   }
 
   /** 参加者を強制退出させます（ホスト専用）。 */
@@ -351,13 +341,7 @@ export class RoomOperations {
     this.deps.persistence.removeParticipant(target.participantId);
     this.deps.persistence.incrementRevision(actor.room.revision);
 
-    const snapshot = this.deps.persistence.readRequiredSnapshot();
-    this.deps.broadcastRoomSnapshot(snapshot);
-    const result = await this.deps.persistence.storeOperationResult(
-      request,
-      ROOM_KICK_COMMAND,
-      snapshot,
-    );
+    const result = await this.commitOperation(request, ROOM_KICK_COMMAND);
     await this.deps.enqueueCustomRoomIndexSync();
     return result;
   }
@@ -419,12 +403,9 @@ export class RoomOperations {
       null,
     );
 
-    const snapshot = this.deps.persistence.readRequiredSnapshot();
-    this.deps.broadcastRoomSnapshot(snapshot);
-    const result = await this.deps.persistence.storeOperationResult(
+    const result = await this.commitOperation(
       request,
       ROOM_START_MATCH_COMMAND,
-      snapshot,
     );
     await this.deps.enqueueCustomRoomIndexSync();
     return result;
@@ -462,13 +443,7 @@ export class RoomOperations {
       retentionDueAt,
     );
 
-    const snapshot = this.deps.persistence.readRequiredSnapshot();
-    this.deps.broadcastRoomSnapshot(snapshot);
-    const result = await this.deps.persistence.storeOperationResult(
-      request,
-      ROOM_CLOSE_COMMAND,
-      snapshot,
-    );
+    const result = await this.commitOperation(request, ROOM_CLOSE_COMMAND);
     await this.deps.enqueueCustomRoomIndexSync();
     await this.deps.persistence.synchronizeAlarm();
     return result;

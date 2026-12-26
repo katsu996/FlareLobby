@@ -591,6 +591,25 @@ function readAliasedValue(
   return firstValue !== undefined ? firstValue : secondValue;
 }
 
+/** Pool の人数設定を 1 対 1 の既定値で補い、成立可能な範囲を検証します。 */
+export function normalizeMatchmakingPoolSizes(pool: {
+  readonly teamSize?: unknown;
+  readonly maxPartySize?: unknown;
+}) {
+  const { teamSize = 1, maxPartySize = 1 } = pool;
+  if (
+    !isPositiveSafeInteger(teamSize) ||
+    !isPositiveSafeInteger(maxPartySize) ||
+    teamSize > maxPartySize ||
+    maxPartySize > 64
+  ) {
+    throw new RangeError(
+      "Pool 設定が不正です。1 ≤ teamSize ≤ maxPartySize ≤ 64 で指定してください。",
+    );
+  }
+  return { teamSize, maxPartySize };
+}
+
 function normalizeSearchTicket(
   ticket: MatchmakingSearchTicket,
 ): MatchmakingSearchTicket {
@@ -616,16 +635,7 @@ function normalizeSearchTicket(
     throw new TypeError("候補探索チケットの形式が不正です。");
   }
 
-  const poolTeamSize = ticket["pool"]["teamSize"];
-
-  const poolMaxPartySize = ticket["pool"]["maxPartySize"];
-
-  if (
-    (poolTeamSize !== undefined && !isPositiveSafeInteger(poolTeamSize)) ||
-    (poolMaxPartySize !== undefined && !isPositiveSafeInteger(poolMaxPartySize))
-  ) {
-    throw new RangeError("候補探索チケットの Pool 設定が不正です。");
-  }
+  const { maxPartySize } = normalizeMatchmakingPoolSizes(ticket.pool);
 
   const players = ticket["players"];
 
@@ -662,7 +672,7 @@ function normalizeSearchTicket(
       );
     }
 
-    if (poolMaxPartySize !== undefined && players.length > poolMaxPartySize) {
+    if (players.length > maxPartySize) {
       throw new RangeError(
         "候補探索チケットの構成員は pool.maxPartySize 以下にしてください。",
       );

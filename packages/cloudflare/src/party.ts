@@ -693,7 +693,7 @@ export class PartyDurableObject extends DurableObject<Env> {
 
     return {
       leaderPlayerId: principal.playerId,
-      memberIds: snapshot.members.map((member) => member.playerId),
+      memberIds: sortedMemberIds(snapshot.members),
       partyRevision: snapshot.revision,
     };
   }

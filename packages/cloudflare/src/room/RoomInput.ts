@@ -1,4 +1,6 @@
 import { FlareLobbyError } from "@flarelobby/core";
+import { encodeBase64Url, decodeBase64Url } from "../base64url.js";
+import { isJsonObject, isJsonValue } from "../json.js";
 import type {
   Host,
   JsonObject,
@@ -683,49 +685,6 @@ async function digestPassword(
   return new Uint8Array(await crypto.subtle.digest("SHA-256", input));
 }
 
-function encodeBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/u, "");
-}
-
-function decodeBase64Url(value: string): Uint8Array | null {
-  if (!/^[A-Za-z0-9_-]+$/u.test(value)) {
-    return null;
-  }
-
-  const padded = value
-    .replaceAll("-", "+")
-    .replaceAll("_", "/")
-    .padEnd(Math.ceil(value.length / 4) * 4, "=");
-
-  try {
-    const binary = atob(padded);
-    const bytes = new Uint8Array(binary.length);
-
-    for (let index = 0; index < binary.length; index += 1) {
-      const character = binary.codePointAt(index);
-
-      if (character === undefined) {
-        return null;
-      }
-
-      bytes[index] = character;
-    }
-
-    return bytes;
-  } catch {
-    return null;
-  }
-}
-
 export function normalizeScheduledOperation(
   options: RoomScheduledOperationOptions,
 ): {
@@ -1103,41 +1062,6 @@ export function deepFreeze<TValue>(value: TValue): TValue {
   }
 
   return value;
-}
-
-export function isJsonObject(value: unknown): value is JsonObject {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    isJsonValue(value)
-  );
-}
-
-function isJsonValue(value: unknown): value is JsonValue {
-  if (
-    value === null ||
-    typeof value === "boolean" ||
-    typeof value === "string"
-  ) {
-    return true;
-  }
-
-  if (typeof value === "number") {
-    return Number.isFinite(value);
-  }
-
-  if (Array.isArray(value)) {
-    return value.every((item) => isJsonValue(item));
-  }
-
-  if (typeof value === "object") {
-    return Object.values(value as Record<string, unknown>).every((item) =>
-      isJsonValue(item),
-    );
-  }
-
-  return false;
 }
 
 export function isRecord(value: unknown): value is Record<string, any> {

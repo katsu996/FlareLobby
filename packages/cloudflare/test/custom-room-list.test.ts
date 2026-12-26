@@ -248,6 +248,22 @@ describe("公開カスタムルーム一覧", () => {
     });
   });
 
+  it("最大長の日本語フィルターでも発行したカーソルで次ページを取得できる", async () => {
+    const settings = { mode: "対".repeat(64), region: "東".repeat(64) };
+    for (const name of ["甲", "乙"]) {
+      await createRoom({ requestId: crypto.randomUUID(), name, settings });
+    }
+    const query = new URLSearchParams({ ...settings, limit: "1" });
+    const first = await listRooms(`?${query}`);
+    expect(first.nextCursor).not.toBeNull();
+    expect(first.nextCursor!.length).toBeLessThanOrEqual(512);
+    query.set("cursor", first.nextCursor!);
+    const second = await listRooms(`?${query}`);
+    expect(second.rooms).toHaveLength(1);
+    expect(second.rooms).not.toEqual(first.rooms);
+    expect(second.nextCursor).toBeNull();
+  });
+
   it("mode、region、空き枠と署名付きカーソルで安定してページングする", async () => {
     for (const name of ["ページA", "ページB", "ページC"]) {
       await createRoom({
@@ -472,6 +488,32 @@ describe("公開カスタムルーム一覧", () => {
 
     // available=false は条件なしの通常一覧として成功します。
     expect((await fetchListResponse("?available=false")).status).toBe(200);
+  });
+
+  it("旧形式の署名済みカーソルも同じ検索条件に限り受け付ける", async () => {
+    const fingerprint = JSON.stringify({
+      mode: "legacy",
+      region: null,
+      states: null,
+      minAvailableSlots: null,
+      requireAvailable: false,
+      limit: 2,
+    });
+    const payload = JSON.stringify({
+      version: 1,
+      createdAt: Date.now(),
+      roomId: "room_legacy",
+      fingerprint,
+    });
+    const cursor = await craftSignedCursor(
+      encodeBase64UrlForTest(new TextEncoder().encode(payload)),
+    );
+    expect(
+      (await fetchListResponse(`?mode=legacy&limit=2&cursor=${cursor}`)).status,
+    ).toBe(200);
+    expect(
+      (await fetchListResponse(`?mode=other&limit=2&cursor=${cursor}`)).status,
+    ).toBe(400);
   });
 
   it("カーソルは空・形式・署名・ペイロードの各経路で拒否される", async () => {

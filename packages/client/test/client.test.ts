@@ -804,6 +804,22 @@ describe("@flarelobby/client", () => {
     expect(connection.closed).toBe(true);
   });
 
+  it("ブラウザが終了コードを拒否しても引数なしで実接続を閉じる", async () => {
+    const client = createFlareLobbyClient({
+      endpoint: "https://example.test",
+      getAccessToken: () => "secret-token",
+      webSocket: fakeWebSocketConstructor,
+    });
+    const connection = await client.connect("/v1/rooms/room-1/ws");
+    const socket = FakeWebSocket.instances[0]!;
+    const close = vi.spyOn(socket, "close").mockImplementationOnce(() => {
+      throw new DOMException("invalid code", "InvalidAccessError");
+    });
+    connection.close(1002);
+    expect(close).toHaveBeenLastCalledWith();
+    expect(socket.readyState).toBe(3);
+  });
+
   it("socket の error イベントで CONNECTION_FAILED として切断する", async () => {
     const client = createFlareLobbyClient({
       endpoint: "https://example.test",
@@ -845,9 +861,12 @@ describe("@flarelobby/client", () => {
       webSocket: fakeWebSocketConstructor,
     });
     const secondConnection = await secondClient.connect("/v1/rooms/room-1/ws");
-    const secondSocket = FakeWebSocket.instances[1];
-    secondSocket?.receive("{not-json");
+    const secondSocket = FakeWebSocket.instances[1]!;
+    const close = vi.spyOn(secondSocket, "close");
+    secondSocket.receive("{not-json");
     expect(secondConnection.closed).toBe(true);
+    expect(close.mock.calls[0]?.[0]).toBeUndefined();
+    expect(secondSocket.readyState).toBe(3);
   });
 
   it("requestId のない失敗応答で接続を切断する", async () => {

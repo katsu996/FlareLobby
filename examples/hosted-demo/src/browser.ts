@@ -6,6 +6,11 @@
  * します。Bot 対戦は作りません。認証 token / joinToken / resumeToken を
  * URL へ載せず、DOM 表示は text として扱います。
  */
+import {
+  pollRankedResult,
+  type Move,
+  type RpsResultResponse,
+} from "../../shared/rps-browser.js";
 import { createClient } from "@supabase/supabase-js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createFlareLobbyClient } from "@flarelobby/client";
@@ -51,8 +56,6 @@ declare global {
   }
 }
 
-type Move = "rock" | "paper" | "scissors";
-
 type HostedDemoApp = FlareLobbyApp<
   { map: "forest" | "desert" },
   { name: string; playlist: string },
@@ -64,20 +67,6 @@ type HostedDemoApp = FlareLobbyApp<
 
 type HostedDemoClient = FlareLobbyClient<HostedDemoApp>;
 type HostedDemoPlayerRoom = PlayerRoom<HostedDemoApp>;
-
-interface RpsResultResponse {
-  readonly matchId: string;
-  readonly ready: boolean;
-  readonly yourMove: Move | null;
-  readonly opponentMove: Move | null;
-  readonly result: {
-    readonly value: 0 | 0.5 | 1;
-    readonly outcome: "win" | "draw" | "lose";
-    readonly resultId: string;
-    readonly applied: boolean | null;
-  } | null;
-  readonly rating?: { readonly value: number };
-}
 
 const RANKED_POOL = {
   id: "ranked-jp",
@@ -161,7 +150,7 @@ let activeRoom: Room<HostedDemoApp> | undefined;
 let activeTicket: MatchmakingTicket<HostedDemoApp> | undefined;
 let activeMode: "custom" | "ranked" | undefined;
 let roomUnsubscribers: Array<() => void> = [];
-let rankedPollTimer: number | undefined;
+let stopRankedPolling: (() => void) | undefined;
 let selectedRankedMove: Move | undefined;
 let pendingInviteCode: string | null = parseInviteCodeFromHash(
   window.location.hash,
@@ -768,58 +757,23 @@ async function submitRankedMove(move: Move, resend: boolean): Promise<void> {
       },
     );
     if (activeRoom?.snapshot.room.id !== room.id) return;
+    if (response.result !== null) stopRankedPolling?.();
     renderRankedResult(response);
-    if (response.result !== null) {
-      stopRankedPolling();
-      rankedResend.classList.remove("hidden");
-      await refreshRating();
-    }
   } catch (error) {
-    showError(error);
+    if (activeRoom?.snapshot.room.id === room.id) showError(error);
   } finally {
-    setRankedMoveButtonsDisabled(false);
+    if (activeRoom?.snapshot.room.id === room.id)
+      setRankedMoveButtonsDisabled(false);
   }
 }
 
 function startRankedPolling(matchId: string): void {
-  stopRankedPolling();
-  rankedPollTimer = window.setInterval(() => {
-    void refreshRankedState(matchId);
-  }, 750);
-  void refreshRankedState(matchId);
-}
-
-function stopRankedPolling(): void {
-  if (rankedPollTimer !== undefined) {
-    window.clearInterval(rankedPollTimer);
-    rankedPollTimer = undefined;
-  }
-}
-
-async function refreshRankedState(matchId: string): Promise<void> {
-  if (activeMode !== "ranked" || activeRoom?.snapshot.room.kind !== "match") {
-    return;
-  }
-
-  try {
-    const response = await getClient().request<RpsResultResponse>(
-      `/v1/demo/rps/matches/${encodeURIComponent(matchId)}`,
-    );
-    if (
-      rankedPollTimer === undefined ||
-      activeRoom?.snapshot.room.kind !== "match" ||
-      activeRoom.snapshot.room.matchId !== matchId
-    )
-      return;
-    renderRankedResult(response);
-    if (response.result !== null) {
-      rankedResend.classList.remove("hidden");
-      stopRankedPolling();
-      await refreshRating();
-    }
-  } catch {
-    // 再接続中の一時的な失敗は Room SDK の状態表示へ任せ、ポーリングを継続します。
-  }
+  stopRankedPolling?.();
+  stopRankedPolling = pollRankedResult(
+    matchId,
+    (path) => getClient().request<RpsResultResponse>(path),
+    renderRankedResult,
+  );
 }
 
 function renderRankedResult(response: RpsResultResponse): void {
@@ -831,6 +785,8 @@ function renderRankedResult(response: RpsResultResponse): void {
     return;
   }
 
+  rankedResend.classList.remove("hidden");
+  void refreshRating();
   const labels = `${MOVE_LABELS[response.yourMove ?? "rock"]} vs ${MOVE_LABELS[response.opponentMove ?? "rock"]}`;
   const outcome =
     response.result.outcome === "draw"
@@ -859,7 +815,7 @@ async function refreshRating(): Promise<void> {
 }
 
 async function leaveRoom(showNotice = true): Promise<void> {
-  stopRankedPolling();
+  stopRankedPolling?.();
   const room = activeRoom;
   const mode = activeMode;
   activeRoom = undefined;

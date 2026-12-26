@@ -1,11 +1,11 @@
 import {
   FlareLobbyError,
+  normalizeMatchmakingPoolSizes,
   normalizeMatchmakingSearchPolicy,
 } from "@flarelobby/core";
 import type {
   FlareLobbyErrorCode,
   JsonObject,
-  JsonValue,
   MatchRoom,
   MatchCandidate,
   MatchmakingPool,
@@ -16,6 +16,7 @@ import type {
   Team,
   Timestamp,
 } from "@flarelobby/core";
+import { isJsonObject, isJsonValue } from "../json.js";
 import type { GatewayPrincipalEnvelope } from "../security.js";
 import type { RoomInitializationOptions } from "../room.js";
 import type {
@@ -149,8 +150,12 @@ function normalizePool(value: unknown): MatchmakingPool {
     throw new FlareLobbyError("INVALID_PAYLOAD");
   }
 
-  const maxPartySize = normalizeOptionalPartySize(value["maxPartySize"]);
-  const teamSize = normalizeOptionalPartySize(value["teamSize"]);
+  let sizes;
+  try {
+    sizes = normalizeMatchmakingPoolSizes(value);
+  } catch {
+    throw new FlareLobbyError("INVALID_PAYLOAD");
+  }
 
   return Object.freeze({
     id: value["id"],
@@ -158,8 +163,10 @@ function normalizePool(value: unknown): MatchmakingPool {
     seasonId: value["seasonId"],
     mode: value["mode"],
     region: value["region"],
-    ...(maxPartySize === undefined ? {} : { maxPartySize }),
-    ...(teamSize === undefined ? {} : { teamSize }),
+    ...(value["maxPartySize"] === undefined
+      ? {}
+      : { maxPartySize: sizes.maxPartySize }),
+    ...(value["teamSize"] === undefined ? {} : { teamSize: sizes.teamSize }),
   });
 }
 
@@ -222,19 +229,6 @@ export function toPool(row: PoolRow): MatchmakingPool {
     ...(row.maxPartySize === 1 ? {} : { maxPartySize: row.maxPartySize }),
     ...(row.teamSize === 1 ? {} : { teamSize: row.teamSize }),
   });
-}
-
-function normalizeOptionalPartySize(value: unknown): number | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
-    throw new FlareLobbyError("INVALID_PAYLOAD", {
-      message:
-        "maxPartySize / teamSize は 1 以上の安全な整数で指定してください。",
-    });
-  }
-  return value;
 }
 
 export function parseSearchPolicy(
@@ -317,7 +311,7 @@ export function normalizeMatchmakingMatchRoomOptions(
 
   if (
     typeof requireAllPlayersReady !== "boolean" ||
-    maxPlayers < 2 ||
+    maxPlayers < defaultPlayers ||
     minimumPlayers < 2 ||
     minimumPlayers > maxPlayers
   ) {
@@ -346,7 +340,19 @@ export function parseMatchRoomOptions(
   value: string,
 ): NormalizedMatchRoomOptions {
   try {
-    return normalizeMatchmakingMatchRoomOptions(JSON.parse(value));
+    const stored: unknown = JSON.parse(value);
+    if (
+      !isRecord(stored) ||
+      typeof stored["settingsJson"] !== "string" ||
+      typeof stored["metadataJson"] !== "string"
+    ) {
+      throw new FlareLobbyError("CONNECTION_FAILED");
+    }
+    return normalizeMatchmakingMatchRoomOptions({
+      ...stored,
+      settings: parseJsonObject(stored["settingsJson"]),
+      metadata: parseJsonObject(stored["metadataJson"]),
+    });
   } catch (error) {
     if (error instanceof FlareLobbyError) {
       throw error;
@@ -1067,53 +1073,6 @@ function isMatchmakingTicketStatus(
     value === "cancelled" ||
     value === "expired"
   );
-}
-
-function isJsonValue(
-  value: unknown,
-  ancestors = new Set<object>(),
-): value is JsonValue {
-  if (
-    value === null ||
-    typeof value === "boolean" ||
-    typeof value === "string"
-  ) {
-    return true;
-  }
-
-  if (typeof value === "number") {
-    return Number.isFinite(value);
-  }
-
-  if (typeof value !== "object") {
-    return false;
-  }
-
-  if (ancestors.has(value)) {
-    return false;
-  }
-
-  ancestors.add(value);
-
-  try {
-    if (Array.isArray(value)) {
-      return value.every((item) => isJsonValue(item, ancestors));
-    }
-
-    return Object.values(value as Record<string, unknown>).every((item) =>
-      isJsonValue(item, ancestors),
-    );
-  } finally {
-    ancestors.delete(value);
-  }
-}
-
-function isJsonObject(value: unknown): value is JsonObject {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-
-  return Object.values(value).every((item) => isJsonValue(item));
 }
 
 export function isRecord(

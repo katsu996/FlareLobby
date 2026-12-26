@@ -72,6 +72,24 @@ describe("defineFlareLobby", () => {
     expect(Object.isFrozen(first.configuration.matchmakingPools)).toBe(true);
   });
 
+  it.each([
+    { teamSize: 2 },
+    { teamSize: 3, maxPartySize: 2 },
+    { teamSize: 65, maxPartySize: 65 },
+    {
+      teamSize: 2,
+      maxPartySize: 2,
+      matchRoom: { maxPlayers: 3, minimumPlayers: 2 },
+    },
+  ])("成立できない Pool 設定を起動時に拒否する: %o", (options) => {
+    const config = createValidConfiguration();
+    config.matchmakingPools[0] = { ...config.matchmakingPools[0]!, ...options };
+    expectConfigurationError(
+      () => defineFlareLobby(config),
+      "INVALID_MATCHMAKING_POOL",
+    );
+  });
+
   it("不正なプール定義を安定したエラーコードで拒否する", () => {
     const configuration = createValidConfiguration();
     const pool = configuration.matchmakingPools[0];

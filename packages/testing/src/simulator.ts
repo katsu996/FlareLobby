@@ -1,5 +1,6 @@
 import {
   normalizeMatchmakingSearchPolicy,
+  normalizeMatchmakingPoolSizes,
   selectMatchCandidates,
 } from "@flarelobby/core";
 import type {
@@ -337,6 +338,18 @@ export function simulateMatchmaking(
     partySize,
   );
   const recordsById = new Map(records.map((record) => [record.id, record]));
+  const arrivals = new Map<number, WorkingTicket[]>();
+  const departures = new Map<number, WorkingTicket[]>();
+  const waiting = new Set<WorkingTicket>();
+  // records の ID 順を同時刻のイベントでも保つ。開始前のイベントは開始時に処理する。
+  for (const record of records) {
+    schedule(arrivals, Math.max(startMs, record.joinedAtMs), record);
+    const due = Math.min(
+      record.cancellationAtMs ?? Infinity,
+      record.expiresAtMs ?? Infinity,
+    );
+    if (due <= endMs) schedule(departures, Math.max(startMs, due), record);
+  }
   const eventTimes = createEventTimes(
     records,
     searchPolicy,
@@ -351,23 +364,22 @@ export function simulateMatchmaking(
   for (const timeMs of eventTimes) {
     clock.advanceTo(timeMs);
 
-    for (const record of records) {
-      if (record.status === "not_joined" && record.joinedAtMs <= timeMs) {
-        record.status = "waiting";
-        sequence += 1;
-        events.push({
-          sequence,
-          atMs: timeMs,
-          type: "joined",
-          ticketIds: [record.id],
-          playerIds: record.members.map((member) => member.id),
-          candidateId: null,
-        });
-      }
+    for (const record of arrivals.get(timeMs) ?? []) {
+      waiting.add(record);
+      record.status = "waiting";
+      sequence += 1;
+      events.push({
+        sequence,
+        atMs: timeMs,
+        type: "joined",
+        ticketIds: [record.id],
+        playerIds: record.members.map((member) => member.id),
+        candidateId: null,
+      });
     }
 
-    for (const record of records) {
-      if (record.status !== "waiting") {
+    for (const record of departures.get(timeMs) ?? []) {
+      if (!waiting.delete(record)) {
         continue;
       }
 
@@ -404,8 +416,7 @@ export function simulateMatchmaking(
       }
     }
 
-    const waitingTickets = records
-      .filter((record) => record.status === "waiting")
+    const waitingTickets = [...waiting]
       .sort(compareWorkingTickets)
       .slice(0, searchPolicy.maxTicketsPerSearch)
       .map((record) => toSearchTicket(record, pool));
@@ -428,6 +439,8 @@ export function simulateMatchmaking(
         continue;
       }
 
+      waiting.delete(first);
+      waiting.delete(second);
       first.status = "matched";
       second.status = "matched";
       first.matchedAtMs = timeMs;
@@ -641,6 +654,16 @@ function createWorkingTickets(
     left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
   );
   return records;
+}
+
+function schedule(
+  events: Map<number, WorkingTicket[]>,
+  time: number,
+  ticket: WorkingTicket,
+): void {
+  const group = events.get(time);
+  if (group) group.push(ticket);
+  else events.set(time, [ticket]);
 }
 
 function createEventTimes(
@@ -887,12 +910,9 @@ function normalizePool(input: MatchmakingPool): MatchmakingPool {
     throw new TypeError("シミュレーション Pool の形式が不正です。");
   }
 
-  if (
-    (input["teamSize"] !== undefined &&
-      !isPositiveSafeInteger(input["teamSize"])) ||
-    (input["maxPartySize"] !== undefined &&
-      !isPositiveSafeInteger(input["maxPartySize"]))
-  ) {
+  try {
+    normalizeMatchmakingPoolSizes(input);
+  } catch {
     throw new RangeError("シミュレーション Pool のパーティー設定が不正です。");
   }
 

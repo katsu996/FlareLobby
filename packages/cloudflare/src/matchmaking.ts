@@ -1,8 +1,8 @@
+import { isJsonObject } from "./json.js";
 import { FlareLobbyError } from "@flarelobby/core";
 import type {
   AnyFlareLobbyApp,
   JsonObject,
-  JsonValue,
   MatchmakingPool,
   Principal,
   RoomSnapshot,
@@ -866,33 +866,6 @@ function normalizeGatewayError(error: unknown): FlareLobbyError {
   return error instanceof FlareLobbyError
     ? error
     : new FlareLobbyError("CONNECTION_FAILED");
-}
-
-function isJsonObject(value: unknown): value is JsonObject {
-  return (
-    isRecord(value) &&
-    Object.values(value).every((nested) => isJsonValue(nested))
-  );
-}
-
-function isJsonValue(value: unknown): value is JsonValue {
-  if (
-    value === null ||
-    typeof value === "boolean" ||
-    typeof value === "string"
-  ) {
-    return true;
-  }
-  if (typeof value === "number") {
-    return Number.isFinite(value);
-  }
-  if (Array.isArray(value)) {
-    return value.every((item) => isJsonValue(item));
-  }
-  return (
-    isRecord(value) &&
-    Object.values(value).every((nested) => isJsonValue(nested))
-  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

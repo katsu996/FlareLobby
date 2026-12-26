@@ -276,9 +276,10 @@ describe("パーティーチケットの候補探索", () => {
   });
 
   it("構成人員が異なるチケット同士と teamSize 外のチケットを拒否する", () => {
-    const duo = partyTicket("a", [1500, 1550]);
-    const otherDuo = partyTicket("b", [1500, 1550]);
-    const trioPool: MatchmakingPool = { ...pool, teamSize: 3 };
+    const options = { pool: { ...pool, maxPartySize: 3 } };
+    const duo = partyTicket("a", [1500, 1550], NOW, options);
+    const otherDuo = partyTicket("b", [1500, 1550], NOW, options);
+    const trioPool: MatchmakingPool = { ...pool, teamSize: 3, maxPartySize: 3 };
     const trio = partyTicket("c", [1500, 1525, 1550], NOW, {
       pool: trioPool,
     });
@@ -287,9 +288,13 @@ describe("パーティーチケットの候補探索", () => {
     expect(evaluateMatchCandidate(duo, otherDuo, { now: NOW })).toBeNull();
     expect(evaluateMatchCandidate(duo, trio, { now: NOW })).toBeNull();
     expect(
-      evaluateMatchCandidate(trio, partyTicket("d", [1500, 1525, 1550]), {
-        now: NOW,
-      }),
+      evaluateMatchCandidate(
+        trio,
+        partyTicket("d", [1500, 1525, 1550], NOW, options),
+        {
+          now: NOW,
+        },
+      ),
     ).toBeNull();
   });
 
@@ -348,6 +353,9 @@ describe("パーティーチケットの候補探索", () => {
   });
 
   it("構成員数が pool.maxPartySize を超えるチケットを検証で拒否する", () => {
+    expect(() =>
+      selectMatchCandidates([partyTicket("a", [1500, 1500])], { now: NOW }),
+    ).toThrow(RangeError);
     const limitedPool: MatchmakingPool = { ...pool, maxPartySize: 2 };
     const oversized = partyTicket("a", [1500, 1525, 1550], NOW, {
       pool: limitedPool,
@@ -520,7 +528,7 @@ describe("検索幅と候補選択の境界", () => {
   });
 
   it("プレイヤー集合が重なる組や同一チケットを候補から除外する", () => {
-    const duo: MatchmakingPool = { ...pool, teamSize: 2 };
+    const duo: MatchmakingPool = { ...pool, teamSize: 2, maxPartySize: 2 };
     const a = partyTicket("a", [1_500, 1_500], NOW, { pool: duo });
     const b = partyTicket("b", [1_500, 1_500], NOW, { pool: duo });
 

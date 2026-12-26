@@ -384,6 +384,17 @@ describe("@flarelobby/testing の決定論的テスト補助", () => {
     expect(replaySimulation(result.replay)).toEqual(result);
   });
 
+  it("maxPartySize を省略した Pool では 2 人チームを指定できない", () => {
+    expect(() =>
+      simulateMatchmaking({
+        seed: 42,
+        pool: { ...pool, teamSize: 2 },
+        partySize: 2,
+        playerGeneration: { count: 4 },
+      }),
+    ).toThrow(RangeError);
+  });
+
   it("teamSize 既定の Pool ではパーティーチケットが成立しない", () => {
     const result = simulateMatchmaking({
       seed: "party-default-team-size",

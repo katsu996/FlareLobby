@@ -533,7 +533,7 @@ describe("Party Durable Object", () => {
     });
 
     // 2 名構成にしてからキュー投入し、memberIds の整列も確認します。
-    const memberPrincipalId = `member-zz-${crypto.randomUUID()}`;
+    const memberPrincipalId = `a-member-${crypto.randomUUID()}`;
     const member = await createGatewayPrincipal(memberPrincipalId);
     const memberInvite = await stub.inviteMember({
       gatewayPrincipal: leader,
@@ -592,7 +592,8 @@ describe("Party Durable Object", () => {
       poolKey: `pool:${crypto.randomUUID()}`,
     });
     expect(restarted.partyRevision).toBe(started.partyRevision);
-    expect(restarted.memberIds).toEqual([...started.memberIds].sort());
+    expect(started.memberIds).toEqual([...started.memberIds].sort());
+    expect(restarted.memberIds).toEqual(started.memberIds);
 
     // 異なるチケットIDでの二重投入は拒否します。
     expect(

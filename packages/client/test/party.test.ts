@@ -1596,9 +1596,11 @@ describe("@flarelobby/client party", () => {
     });
     const party = await client.createParty({ reconnect: reconnectOptions });
 
-    FakeWebSocket.instances[0]?.receive("not-json{{{");
-
-    expect(FakeWebSocket.instances[0]?.readyState).toBe(3);
+    const socket = FakeWebSocket.instances[0]!;
+    const close = vi.spyOn(socket, "close");
+    socket.receive("not-json{{{");
+    expect(close.mock.calls[0]?.[0]).toBeUndefined();
+    expect(socket.readyState).toBe(3);
     await flushAsync();
 
     expect(FakeWebSocket.instances).toHaveLength(1);

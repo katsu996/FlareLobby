@@ -21,7 +21,10 @@ import type {
 import { resolveRatingConfiguration } from "./rating.js";
 import type { RatingConfiguration } from "./rating.js";
 import type { MatchmakingMatchRoomOptions } from "./match-pool.js";
-import { createMatchmakingPoolKey } from "./match-pool/MatchInput.js";
+import {
+  createMatchmakingPoolKey,
+  normalizePoolInput,
+} from "./match-pool/MatchInput.js";
 import {
   applyCorsHeaders,
   handleCorsPreflight,
@@ -922,15 +925,13 @@ function assertMatchmakingPools(
       );
     }
 
-    if (pool.searchPolicy !== undefined) {
-      try {
-        normalizeMatchmakingSearchPolicy(pool.searchPolicy);
-      } catch {
-        throw new FlareLobbyConfigurationError(
-          "INVALID_MATCHMAKING_POOL",
-          "matchmakingPools の searchPolicy が正しくありません。",
-        );
-      }
+    try {
+      normalizePoolInput(pool);
+    } catch {
+      throw new FlareLobbyConfigurationError(
+        "INVALID_MATCHMAKING_POOL",
+        "matchmakingPools の人数、searchPolicy または matchRoom が正しくありません。",
+      );
     }
 
     if (pool.rating !== undefined) {

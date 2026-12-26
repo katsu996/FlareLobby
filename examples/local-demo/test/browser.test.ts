@@ -329,8 +329,15 @@ describe("ローカルデモのランク対戦退出", () => {
     element("player-input").value = "alice";
     await element("login-form").fire("submit");
     await element("show-ranked").fire("click");
+    const pending = Promise.withResolvers<unknown>();
+    client.request.mockReturnValueOnce(pending.promise);
     await element("ranked-join").fire("click");
+    expect(client.request).toHaveBeenCalledWith("/v1/demo/rps/matches/match-1");
     await element("ranked-leave").fire("click");
+    const before = element("ranked-result").textContent;
+    pending.resolve({ matchId: "match-1", yourMove: "rock", result: null });
+    await pending.promise;
+    expect(element("ranked-result").textContent).toBe(before);
     expect(rankedRoom.leave).toHaveBeenCalledOnce();
     expect(element("ranked-room-info").classList.contains("hidden")).toBe(true);
     expect(element("menu-panel").classList.contains("hidden")).toBe(true);

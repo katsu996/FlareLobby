@@ -94,9 +94,9 @@ import {
   assertJoinCredentials,
   parseParticipantLeaveResult,
   parseJsonValue,
-  isJsonObject,
   isNonEmptyString,
 } from "./room/RoomInput.js";
+import { isJsonObject } from "./json.js";
 import type { RoomAuthConfig } from "./room/RoomAuth.js";
 import {
   resolveGatewayPrincipal,

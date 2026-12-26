@@ -32,8 +32,7 @@ import {
   readMatchRecords,
   toRating,
   isRatingAlgorithm,
-  createRatingUpdateSql,
-  createRatingUpdateExtraBinds,
+  prepareRatingUpdates,
   resultChanges,
   normalizeRatingError,
   isRatingResult,
@@ -295,6 +294,25 @@ export async function registerMatchResult(
       ratingB,
       normalizedInput.result,
     );
+    const participants = (["A", "B"] as const).map((slot) => {
+      const row = slot === "A" ? ratingA : ratingB;
+      return {
+        slot,
+        playerId: row.playerId,
+        ratingBefore: row.value,
+        versionBefore: row.version,
+        score: calculation[`score${slot}`],
+        delta: calculation[`delta${slot}`],
+        updatedDeviation:
+          "updatedDeviationA" in calculation
+            ? calculation[`updatedDeviation${slot}`]
+            : null,
+        updatedVolatility:
+          "updatedVolatilityA" in calculation
+            ? calculation[`updatedVolatility${slot}`]
+            : null,
+      };
+    });
     const now = Date.now();
 
     try {
@@ -354,98 +372,39 @@ export async function registerMatchResult(
             normalizedPool.region,
             ratingB.version,
           ),
-        database
-          .prepare(
-            createRatingUpdateSql(
-              normalizedConfiguration,
-              "flarelobby_rating_matches",
-            ),
-          )
-          .bind(
-            calculation.updatedRatingA,
-            ...createRatingUpdateExtraBinds(
-              normalizedConfiguration,
-              calculation,
-              "A",
-            ),
-            now,
-            normalizedInput.playerAId,
-            normalizedPool.gameId,
-            normalizedPool.seasonId,
-            normalizedPool.id,
-            normalizedPool.mode,
-            normalizedPool.region,
-            ratingA.version,
-            normalizedInput.matchId,
-          ),
-        database
-          .prepare(
-            createRatingUpdateSql(
-              normalizedConfiguration,
-              "flarelobby_rating_matches",
-            ),
-          )
-          .bind(
-            calculation.updatedRatingB,
-            ...createRatingUpdateExtraBinds(
-              normalizedConfiguration,
-              calculation,
-              "B",
-            ),
-            now,
-            normalizedInput.playerBId,
-            normalizedPool.gameId,
-            normalizedPool.seasonId,
-            normalizedPool.id,
-            normalizedPool.mode,
-            normalizedPool.region,
-            ratingB.version,
-            normalizedInput.matchId,
-          ),
-        database
-          .prepare(
-            `INSERT INTO flarelobby_rating_match_participants (
+        ...prepareRatingUpdates(
+          database,
+          "flarelobby_rating_matches",
+          normalizedPool,
+          normalizedInput.matchId,
+          now,
+          participants,
+        ),
+        ...participants.map((participant) =>
+          database
+            .prepare(
+              `INSERT INTO flarelobby_rating_match_participants (
                match_id, slot, player_id, score, rating_before, delta,
                rating_after, version_before, version_after
              )
-             SELECT ?, 'A', ?, ?, ?, ?, ?, ?, ?
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
              WHERE EXISTS (
                SELECT 1 FROM flarelobby_rating_matches WHERE match_id = ?
              )`,
-          )
-          .bind(
-            normalizedInput.matchId,
-            normalizedInput.playerAId,
-            calculation.scoreA,
-            ratingA.value,
-            calculation.deltaA,
-            calculation.updatedRatingA,
-            ratingA.version,
-            ratingA.version + 1,
-            normalizedInput.matchId,
-          ),
-        database
-          .prepare(
-            `INSERT INTO flarelobby_rating_match_participants (
-               match_id, slot, player_id, score, rating_before, delta,
-               rating_after, version_before, version_after
-             )
-             SELECT ?, 'B', ?, ?, ?, ?, ?, ?, ?
-             WHERE EXISTS (
-               SELECT 1 FROM flarelobby_rating_matches WHERE match_id = ?
-             )`,
-          )
-          .bind(
-            normalizedInput.matchId,
-            normalizedInput.playerBId,
-            calculation.scoreB,
-            ratingB.value,
-            calculation.deltaB,
-            calculation.updatedRatingB,
-            ratingB.version,
-            ratingB.version + 1,
-            normalizedInput.matchId,
-          ),
+            )
+            .bind(
+              normalizedInput.matchId,
+              participant.slot,
+              participant.playerId,
+              participant.score,
+              participant.ratingBefore,
+              participant.delta,
+              participant.ratingBefore + participant.delta,
+              participant.versionBefore,
+              participant.versionBefore + 1,
+              normalizedInput.matchId,
+            ),
+        ),
       ]);
 
       if (
@@ -607,38 +566,15 @@ export async function registerTeamMatchResult(
             normalizedPool.mode,
             normalizedPool.region,
           ),
+        ...prepareRatingUpdates(
+          database,
+          "flarelobby_team_rating_matches",
+          normalizedPool,
+          normalizedInput.matchId,
+          now,
+          participants,
+        ),
       ];
-
-      for (const participant of participants) {
-        statements.push(
-          database
-            .prepare(
-              createRatingUpdateSql(
-                normalizedConfiguration,
-                "flarelobby_team_rating_matches",
-              ),
-            )
-            .bind(
-              participant.ratingBefore + participant.delta,
-              ...(participant.updatedDeviation === null ||
-              participant.updatedVolatility === null
-                ? []
-                : [
-                    participant.updatedDeviation,
-                    participant.updatedVolatility,
-                  ]),
-              now,
-              participant.playerId,
-              normalizedPool.gameId,
-              normalizedPool.seasonId,
-              normalizedPool.id,
-              normalizedPool.mode,
-              normalizedPool.region,
-              participant.versionBefore,
-              normalizedInput.matchId,
-            ),
-        );
-      }
 
       for (const participant of participants) {
         statements.push(

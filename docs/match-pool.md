@@ -55,7 +55,7 @@ await pool.initialize({
 });
 ```
 
-`searchCandidates()` は品質説明を返すだけで状態を変更せず、`searchAndReserveCandidates()` は選択した候補を同じ SQLite 整合性境界で `reserved` へ進めます。チケット追加時と検索幅の切替時には後者を自動的に起動し、続けて成立処理も起動します。
+`searchCandidates()` は品質説明を返すだけで状態を変更せず、`searchAndReserveCandidates()` は選択した候補を同じ SQLite 整合性境界で `reserved` へ進めます。チケット追加時と検索幅の切替時には後者を自動的に起動し、続けて成立処理も起動します。`maxMatchesPerSearch` 件を確保しても 2 件以上の待機チケットが残った場合は、次の Alarm で探索を続けます。
 
 ## 成立処理と対戦 Room
 
@@ -107,6 +107,8 @@ Pool ごとに Alarm は 1 個だけ使い、チケット期限・検索幅切�
 
 `getTicketEvents()` はチケット状態、待機数・有効数、イベント発生時点の検索幅を含む永続イベントを返します。Durable Object の `fetch()` へ `/v1/matchmaking/tickets/{ticketId}/events` または `/ws` で WebSocket 接続すると、同じイベントを JSON プロトコル v1 の `matchmaking.ticket` イベントとして受信できます。イベントの `sequence` は Pool 全体で採番されるため、特定チケットの履歴には数値の飛びが含まれることがあります。接続には Gateway の署名済み主体トークンが必要です。
 
+Match Pool の SQLite は起動時に自動更新されます。スキーマ v6 からはチケットイベントに発生時の検索幅を保存します。v5 以前のイベントには発生時の検索幅がないため、従来どおり読み取り時の検索ポリシーから計算します。
+
 ## 終端履歴の保持
 
 結果登録と再送の受付期限はゲームごとに異なるため、自動削除はしません。運用 Worker の定期処理から各 Pool の `await stub.pruneHistory(Date.now() - 30 * 86_400_000)` のように保存期限を指定します（例は 30 日）。1 回につき最大 64 枚、返り値は削除枚数です。残りは次回に処理できます。有効チケットと凍結解除待ちのチケットは対象外です。
@@ -115,7 +117,7 @@ Pool ごとに Alarm は 1 個だけ使い、チケット期限・検索幅切�
 
 ## パーティー単位のチケット
 
-ADR-0005 に基づき、Pool は `maxPartySize`（既定 1）と `teamSize`（既定 1）を持ちます。`maxPartySize` が 1 の場合、v0.1.0 と同じ 1 対 1 の挙動は変わりません。
+ADR-0005 に基づき、Pool は `maxPartySize`（既定 1）と `teamSize`（既定 1）を持ちます。`1 ≤ teamSize ≤ maxPartySize ≤ 64` が必要です。たとえば 2 対 2 では両方に `2` を指定し、`matchRoom.maxPlayers` を指定する場合は `4` 以上にします。
 
 リーダーは Gateway のチケット作成へ `partyId` を指定して、パーティー単位のチケットをキュー投入できます。Match Pool Durable Object は Party Durable Object へ凍結を要求し、現在の `revision` と構成員一覧（正本は Party 側）を受け取ります。参照レートは各構成員のレートの算術平均（0.5 はゼロから遠い方向へ丸め）、候補評価は core の N 人拡張に従います。`teamSize` と構成員数が一致しないチケットは成立しません。
 

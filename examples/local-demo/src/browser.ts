@@ -12,7 +12,11 @@ import type {
   RoomSnapshot,
 } from "@flarelobby/core";
 
-type Move = "rock" | "paper" | "scissors";
+import {
+  pollRankedResult,
+  type Move,
+  type RpsResultResponse,
+} from "../../shared/rps-browser.js";
 
 type DemoApp = FlareLobbyApp<
   { map: "forest" | "desert" },
@@ -25,20 +29,6 @@ type DemoApp = FlareLobbyApp<
 
 type DemoClient = FlareLobbyClient<DemoApp>;
 type DemoPlayerRoom = PlayerRoom<DemoApp>;
-
-interface RpsResultResponse {
-  readonly matchId: string;
-  readonly ready: boolean;
-  readonly yourMove: Move | null;
-  readonly opponentMove: Move | null;
-  readonly result: {
-    readonly value: 0 | 0.5 | 1;
-    readonly outcome: "win" | "draw" | "lose";
-    readonly resultId: string;
-    readonly applied: boolean | null;
-  } | null;
-  readonly rating?: { readonly value: number };
-}
 
 const RANKED_POOL = {
   id: "ranked-jp",
@@ -88,7 +78,7 @@ let activeRoom: Room<DemoApp> | undefined;
 let activeTicket: MatchmakingTicket<DemoApp> | undefined;
 let activeMode: "custom" | "ranked" | undefined;
 let roomUnsubscribers: Array<() => void> = [];
-let rankedPollTimer: number | undefined;
+let stopRankedPolling: (() => void) | undefined;
 let selectedRankedMove: Move | undefined;
 const customMoves = new Map<string, Move>();
 
@@ -359,6 +349,7 @@ async function openRoom(
     const matchRoom = room.snapshot.room;
     if (matchRoom.kind === "match") {
       rankedRoomId.textContent = `Match ID: ${matchRoom.matchId}`;
+      setRankedMoveButtonsDisabled(false);
       startRankedPolling(matchRoom.matchId);
     }
   }
@@ -516,51 +507,24 @@ async function submitRankedMove(move: Move, resend: boolean): Promise<void> {
         },
       },
     );
+    if (activeRoom?.snapshot.room.id !== room.id) return;
+    if (response.result !== null) stopRankedPolling?.();
     renderRankedResult(response);
-    if (response.result !== null) {
-      rankedResend.classList.remove("hidden");
-      await refreshRating();
-    }
   } catch (error) {
-    showError(error);
+    if (activeRoom?.snapshot.room.id === room.id) showError(error);
   } finally {
-    setRankedMoveButtonsDisabled(false);
+    if (activeRoom?.snapshot.room.id === room.id)
+      setRankedMoveButtonsDisabled(false);
   }
 }
 
 function startRankedPolling(matchId: string): void {
-  stopRankedPolling();
-  rankedPollTimer = window.setInterval(() => {
-    void refreshRankedState(matchId);
-  }, 750);
-  void refreshRankedState(matchId);
-}
-
-function stopRankedPolling(): void {
-  if (rankedPollTimer !== undefined) {
-    window.clearInterval(rankedPollTimer);
-    rankedPollTimer = undefined;
-  }
-}
-
-async function refreshRankedState(matchId: string): Promise<void> {
-  if (activeMode !== "ranked" || activeRoom?.snapshot.room.kind !== "match") {
-    return;
-  }
-
-  try {
-    const response = await getClient().request<RpsResultResponse>(
-      `/v1/demo/rps/matches/${encodeURIComponent(matchId)}`,
-    );
-    renderRankedResult(response);
-    if (response.result !== null) {
-      rankedResend.classList.remove("hidden");
-      stopRankedPolling();
-      await refreshRating();
-    }
-  } catch {
-    // 再接続中の一時的な失敗は Room SDK の状態表示へ任せ、ポーリングを継続します。
-  }
+  stopRankedPolling?.();
+  stopRankedPolling = pollRankedResult(
+    matchId,
+    (path) => getClient().request<RpsResultResponse>(path),
+    renderRankedResult,
+  );
 }
 
 function renderRankedResult(response: RpsResultResponse): void {
@@ -572,6 +536,8 @@ function renderRankedResult(response: RpsResultResponse): void {
     return;
   }
 
+  rankedResend.classList.remove("hidden");
+  void refreshRating();
   const labels = `${MOVE_LABELS[response.yourMove ?? "rock"]} vs ${MOVE_LABELS[response.opponentMove ?? "rock"]}`;
   const outcome =
     response.result.outcome === "draw"
@@ -600,7 +566,7 @@ async function refreshRating(): Promise<void> {
 }
 
 async function leaveRoom(showNotice = true): Promise<void> {
-  stopRankedPolling();
+  stopRankedPolling?.();
   const room = activeRoom;
   const mode = activeMode;
   activeRoom = undefined;

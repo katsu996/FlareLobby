@@ -200,4 +200,15 @@ export function migrateMatchPoolSchema(sql: SqlStorage): void {
       Date.now(),
     );
   }
+
+  if (currentVersion < 6) {
+    sql.exec(
+      `
+      ALTER TABLE flarelobby_matchmaking_events ADD COLUMN search_width INTEGER;
+      ALTER TABLE flarelobby_matchmaking_pools ADD COLUMN continue_search_at INTEGER;
+      INSERT INTO flarelobby_matchmaking_schema_migrations (version, applied_at) VALUES (6, ?)
+    `,
+      Date.now(),
+    );
+  }
 }
