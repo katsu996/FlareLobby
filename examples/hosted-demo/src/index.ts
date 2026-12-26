@@ -8,7 +8,7 @@
  */
 import type { FlareLobbyBindings } from "@flarelobby/cloudflare";
 import { createHostedDemoGateway } from "./gateway.js";
-import { authenticateHostedRpsRequest, handleHostedRpsRequest } from "./rps.js";
+import { handleDemoRpsRequest } from "@flarelobby/example-rps";
 
 type HostedDemoAssets = {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
@@ -34,31 +34,7 @@ const demoWorker = {
     }
 
     if (pathname.startsWith("/v1/demo/rps/")) {
-      const authenticated = await authenticateHostedRpsRequest(
-        request as unknown as Request<
-          unknown,
-          IncomingRequestCfProperties<unknown>
-        >,
-        lobby.configuration,
-        env.FLARE_LOBBY_TOKEN_SECRET,
-      );
-
-      if (authenticated instanceof Response) {
-        return authenticated;
-      }
-
-      const response = await handleHostedRpsRequest(
-        request,
-        env,
-        lobby.configuration,
-        authenticated,
-      );
-
-      if (response !== null) {
-        return response;
-      }
-
-      return new Response("Not Found", { status: 404 });
+      return handleDemoRpsRequest(request, env, lobby.configuration, "hosted");
     }
 
     if (!pathname.startsWith("/v1/")) {

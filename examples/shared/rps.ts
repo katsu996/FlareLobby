@@ -27,19 +27,8 @@ import {
   isRpsMove,
   resolveRpsResult,
 } from "./rps-game.js";
-import type { RpsMove, RpsOutcome } from "./rps-game.js";
+import type { Demo, RpsMove, RpsOutcome } from "./rps-game.js";
 
-export {
-  createRpsResultId,
-  getRpsOutcome,
-  isRatingResult,
-  isRpsMove,
-  resolveRpsResult,
-  RPS_MOVES,
-} from "./rps-game.js";
-export type { RpsMove, RpsOutcome } from "./rps-game.js";
-
-/** ローカルサンプルのランク戦で利用するマッチメイキングプール ID です。 */
 export const DEMO_RANKED_POOL_ID = "ranked-jp";
 
 interface MatchPoolGatewayStub {
@@ -85,7 +74,7 @@ interface RpsMatchResponse {
   readonly rating?: { readonly value: number };
 }
 
-/** ローカルサンプルのランク戦 API を処理します。 */
+/** 認証方式は各 Worker から受け取り、対戦者と勝敗はサーバー側で確定する。 */
 export async function handleDemoRpsRequest<
   TEnv extends FlareLobbyBindings,
   TApp extends AnyFlareLobbyApp = AnyFlareLobbyApp,
@@ -93,11 +82,18 @@ export async function handleDemoRpsRequest<
   request: Request,
   env: TEnv,
   configuration: FlareLobbyConfiguration<TApp>,
-  authenticatedRequest: AuthenticatedGatewayRequest,
-): Promise<Response | null> {
+  demo: Demo,
+): Promise<Response> {
+  const authenticated = await authenticateGatewayRequest(
+    request,
+    configuration.authenticate,
+    env.FLARE_LOBBY_TOKEN_SECRET,
+  );
+  if (!authenticated.ok) return createErrorResponse(authenticated.error);
+  const authenticatedRequest = authenticated.value;
   const route = parseRpsRoute(new URL(request.url).pathname);
   if (route === null) {
-    return null;
+    return new Response("Not Found", { status: 404 });
   }
 
   try {
@@ -129,6 +125,7 @@ export async function handleDemoRpsRequest<
       configuration,
       authenticatedRequest,
       matched,
+      demo,
     );
   } catch (error) {
     return createErrorResponse(
@@ -137,25 +134,6 @@ export async function handleDemoRpsRequest<
         : new FlareLobbyError("CONNECTION_FAILED"),
     );
   }
-}
-
-/** Worker入口でBearerトークンを検証する補助関数です。 */
-export async function authenticateDemoRpsRequest<
-  TApp extends AnyFlareLobbyApp = AnyFlareLobbyApp,
->(
-  request: Request,
-  configuration: FlareLobbyConfiguration<TApp>,
-  tokenSecret: string,
-): Promise<Response | AuthenticatedGatewayRequest> {
-  const authenticated = await authenticateGatewayRequest(
-    request,
-    configuration.authenticate,
-    tokenSecret,
-  );
-
-  return authenticated.ok
-    ? authenticated.value
-    : createErrorResponse(authenticated.error);
 }
 
 function parseRpsRoute(
@@ -257,6 +235,7 @@ async function acceptRpsMove<
   configuration: FlareLobbyConfiguration<TApp>,
   authenticatedRequest: AuthenticatedGatewayRequest,
   matched: MatchedPlayers,
+  demo: Demo,
 ): Promise<Response> {
   const body = await readValidatedJsonBody(
     request,
@@ -311,11 +290,12 @@ async function acceptRpsMove<
   let registrationApplied: boolean | null = null;
   if (row.moveA !== null && row.moveB !== null) {
     const result = resolveRpsResult(row.moveA, row.moveB);
+    const resultId = createRpsResultId(demo, matched.matchId);
     const registration = await registerMatchResult(
       env.FLARE_LOBBY_DB,
       matched.pool,
       {
-        resultId: createRpsResultId(matched.matchId),
+        resultId,
         matchId: matched.matchId,
         playerAId: matched.playerAId,
         playerBId: matched.playerBId,
@@ -332,12 +312,7 @@ async function acceptRpsMove<
              applied_at = COALESCE(applied_at, ?)
          WHERE match_id = ?`,
     )
-      .bind(
-        result,
-        createRpsResultId(matched.matchId),
-        Date.now(),
-        matched.matchId,
-      )
+      .bind(result, resultId, Date.now(), matched.matchId)
       .run();
 
     row = await readRpsMatch(env.FLARE_LOBBY_DB, matched.matchId);

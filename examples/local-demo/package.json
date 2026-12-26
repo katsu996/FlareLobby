@@ -12,6 +12,7 @@
     "test:integration": "vitest run --config vitest.config.ts test/worker.integration.test.ts"
   },
   "dependencies": {
+    "@flarelobby/example-rps": "workspace:*",
     "@flarelobby/client": "workspace:*",
     "@flarelobby/cloudflare": "workspace:*",
     "@flarelobby/core": "workspace:*"

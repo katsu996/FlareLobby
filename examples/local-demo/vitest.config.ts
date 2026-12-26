@@ -36,7 +36,8 @@ export default defineConfig({
     include: ["test/**/*.test.ts"],
     coverage: {
       provider: "istanbul",
-      include: ["src/**/*.ts"],
+      include: ["src/**/*.ts", "../shared/*.ts"],
+      allowExternal: true,
       reporter: ["text", "lcov", "json-summary"],
     },
     setupFiles: ["../../packages/cloudflare/test/apply-migrations.ts"],

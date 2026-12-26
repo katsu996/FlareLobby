@@ -14,9 +14,7 @@
 
 - `examples/hosted-demo/src/index.ts` が公開専用 entry です。local-demo の
   ローカル専用認証（任意 Bearer / `x-demo-player`）は import しません。
-- RPS の判定・参加者検証・結果確定は local-demo の `rps-game.ts` / `rps.ts`
-  と同じ方針で、この例専用に複製しています（`src/rps-game.ts` / `src/rps.ts`）。
-  ゲームエンジンや新しい公開 package は作っていません。
+- RPS の判定・参加者検証・結果確定は `examples/shared/` の非公開ワークスペースを local-demo と共有します。認証と Worker 入口は独立し、結果 ID は従来どおり `hosted-rps-result:<matchId>` です。
 - ブラウザは Supabase 匿名ログインでサーバー発行の主体を取得します。
   プレイヤー名や URL パラメータを本人確認に使いません。
 - 招待リンクは自サイトの `/#invite=<code>` です。認証 token / joinToken /
