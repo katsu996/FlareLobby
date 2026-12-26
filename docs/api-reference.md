@@ -51,6 +51,7 @@ ID の別名は `PlayerId`、`PrincipalId`、`RoomId`、`InvitationCode`、`Part
 
 | API                                                             | 引数                                             | 戻り値と動作                                                                                       |
 | --------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| `normalizeMatchmakingPoolSizes(pool)`                           | `teamSize`、`maxPartySize`                       | 省略時はそれぞれ 1。`1 ≤ teamSize ≤ maxPartySize ≤ 64` でなければ `RangeError`                     |
 | `normalizeMatchmakingSearchPolicy(input?)`                      | `MatchmakingSearchPolicy` または未知値           | `NormalizedMatchmakingSearchPolicy`。別名項目と既定値を正規化し、不正値は `TypeError`/`RangeError` |
 | `getMatchmakingSearchWidth(policy, waitingTimeMs)`              | Policy、待機時間 ms                              | 現在のレート検索幅。段階境界は新しい段階を使う                                                     |
 | `getNextMatchmakingSearchAt(policy, queuedAt, now)`             | Policy、開始時刻、現在 ms                        | 次の段階の epoch ms、最終段階後は `null`                                                           |
