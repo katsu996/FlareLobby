@@ -1,4 +1,5 @@
 import type { RoomPersistence } from "./RoomPersistence.js";
+import { writeRoomState } from "./RoomStateMachine.js";
 import { FlareLobbyError } from "@flarelobby/core";
 import type { RoomSnapshot } from "@flarelobby/core";
 import type {
@@ -16,7 +17,6 @@ import type {
   ParticipantRow,
 } from "./RoomTypes.js";
 import {
-  ROOM_RETENTION_OPERATION_ID,
   ROOM_SET_READY_COMMAND,
   ROOM_SELECT_TEAM_COMMAND,
   ROOM_UPDATE_SETTINGS_COMMAND,
@@ -69,8 +69,7 @@ export interface RoomOperationsDependencies {
     | "readParticipantById"
     | "setHost"
     | "readParticipantByPlayerId"
-    | "invalidateResumeSessions"
-    | "cancelDisconnectOperation"
+    | "removeParticipant"
     | "readPlayerCounts"
     | "synchronizeAlarm"
   >;
@@ -349,12 +348,7 @@ export class RoomOperations {
       });
     }
 
-    this.deps.exec(
-      "DELETE FROM flarelobby_room_participants WHERE participant_id = ?",
-      target.participantId,
-    );
-    this.deps.persistence.invalidateResumeSessions(target.participantId);
-    this.deps.persistence.cancelDisconnectOperation(target.participantId);
+    this.deps.persistence.removeParticipant(target.participantId);
     this.deps.persistence.incrementRevision(actor.room.revision);
 
     const snapshot = this.deps.persistence.readRequiredSnapshot();
@@ -460,25 +454,11 @@ export class RoomOperations {
       });
     }
 
-    this.deps.exec(
-      `UPDATE flarelobby_rooms
-       SET state = 'finished', state_started_at = ?, revision = ?
-       WHERE singleton_id = 1`,
+    writeRoomState(
+      this.deps,
+      "finished",
       normalized.at,
       actor.room.revision + 1,
-    );
-    this.deps.exec(
-      `INSERT INTO flarelobby_room_scheduled_operations (
-        operation_id,
-        due_at,
-        kind,
-        payload_json
-      ) VALUES (?, ?, 'room_retention', '{}')
-      ON CONFLICT(operation_id) DO UPDATE SET
-        due_at = excluded.due_at,
-        kind = excluded.kind,
-        payload_json = excluded.payload_json`,
-      ROOM_RETENTION_OPERATION_ID,
       retentionDueAt,
     );
 

@@ -1,3 +1,4 @@
+import { isNonEmptyString } from "../internal.js";
 import {
   decodeServerMessage,
   encodeProtocolMessage,
@@ -20,7 +21,6 @@ import type {
 import {
   WEBSOCKET_OPEN,
   WEBSOCKET_CLOSED,
-  isNonEmptyString,
   errorForWebSocketCloseCode,
   waitForOpen,
 } from "./socket.js";

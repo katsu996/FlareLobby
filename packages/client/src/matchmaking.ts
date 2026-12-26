@@ -1,4 +1,14 @@
 import {
+  compactJsonObject,
+  isRecord,
+  isNonEmptyString,
+  deepFreeze,
+  requestSignalOptions,
+  isRoomSnapshot,
+  createRequestId,
+} from "./internal.js";
+import { throwIfAborted } from "./connection/timeout.js";
+import {
   EventReconnect,
   normalizeClientError,
   isCancelledError,
@@ -21,7 +31,6 @@ import type {
 } from "@flarelobby/core";
 
 import type {
-  ClientRequestOptions,
   ClientWebSocketOptions,
   FlareLobbyWebSocketConnection,
 } from "./client.js";
@@ -1303,7 +1312,7 @@ function parseRoomConnection<TApp extends AnyFlareLobbyApp>(
     !isNonEmptyString(value["participantId"]) ||
     !isNonEmptyString(value["joinToken"]) ||
     !isNonEmptyString(value["websocketUrl"]) ||
-    !isRoomSnapshot(value["snapshot"])
+    !isRoomSnapshot<TApp>(value["snapshot"])
   ) {
     return undefined;
   }
@@ -1314,7 +1323,7 @@ function parseRoomConnection<TApp extends AnyFlareLobbyApp>(
     role: "player",
     joinToken: value["joinToken"],
     websocketUrl: value["websocketUrl"],
-    snapshot: value["snapshot"] as RoomConnectionResult<TApp>["snapshot"],
+    snapshot: value["snapshot"],
   };
 }
 
@@ -1388,44 +1397,8 @@ function ticketStatusRank(status: MatchmakingTicketStatus): number {
   }
 }
 
-function isTerminalStatus(status: MatchmakingTicketStatus): boolean {
+export function isTerminalStatus(status: MatchmakingTicketStatus): boolean {
   return status === "matched" || status === "cancelled" || status === "expired";
-}
-
-function requestSignalOptions(
-  signal: AbortSignal | undefined,
-): ClientRequestOptions {
-  return signal === undefined ? {} : { signal };
-}
-
-function createRequestId(factory: () => RequestId): RequestId {
-  try {
-    const value = factory();
-    if (!isNonEmptyString(value)) {
-      throw new Error("invalid request id");
-    }
-    return value;
-  } catch {
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-}
-
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted === true) {
-    throw new FlareLobbyError("CANCELLED");
-  }
-}
-
-function compactJsonObject(
-  values: Readonly<Record<string, JsonValue | undefined>>,
-): JsonObject {
-  const result: Record<string, JsonValue> = {};
-  for (const [key, value] of Object.entries(values)) {
-    if (value !== undefined) {
-      result[key] = value;
-    }
-  }
-  return result;
 }
 
 function toJsonValue(value: unknown): JsonValue | undefined {
@@ -1433,14 +1406,6 @@ function toJsonValue(value: unknown): JsonValue | undefined {
     return undefined;
   }
   return value as JsonValue;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0;
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -1470,39 +1435,4 @@ function isMatchmakingTicketStatus(
     value === "cancelled" ||
     value === "expired"
   );
-}
-
-function isRoomSnapshot(value: unknown): boolean {
-  if (
-    !isRecord(value) ||
-    !isRecord(value["room"]) ||
-    !isRecord(value["state"])
-  ) {
-    return false;
-  }
-
-  return (
-    isNonNegativeSafeInteger(value["revision"]) &&
-    Array.isArray(value["participants"]) &&
-    Array.isArray(value["teams"]) &&
-    isNonEmptyString(value["room"]["id"]) &&
-    (value["room"]["kind"] === "custom" || value["room"]["kind"] === "match") &&
-    isNonEmptyString(value["state"]["status"])
-  );
-}
-
-function deepFreeze<TValue>(
-  value: TValue,
-  seen = new WeakSet<object>(),
-): TValue {
-  if (typeof value !== "object" || value === null || seen.has(value)) {
-    return value;
-  }
-
-  seen.add(value);
-  for (const nested of Object.values(value)) {
-    deepFreeze(nested, seen);
-  }
-  Object.freeze(value);
-  return value;
 }

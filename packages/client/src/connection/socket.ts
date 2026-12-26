@@ -2,9 +2,6 @@ import { FlareLobbyError } from "@flarelobby/core";
 
 export const WEBSOCKET_OPEN = 1;
 export const WEBSOCKET_CLOSED = 3;
-export function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0;
-}
 
 export function errorForWebSocketCloseCode(code: number): FlareLobbyError {
   switch (code) {

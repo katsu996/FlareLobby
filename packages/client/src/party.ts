@@ -1,4 +1,13 @@
 import {
+  compactJsonObject,
+  isRecord,
+  isNonEmptyString,
+  deepFreeze,
+  requestSignalOptions,
+  createRequestId,
+} from "./internal.js";
+import { throwIfAborted } from "./connection/timeout.js";
+import {
   EventReconnect,
   normalizeClientError,
   isCancelledError,
@@ -13,7 +22,7 @@ import type {
   RequestId,
   Timestamp,
 } from "@flarelobby/core";
-import { requestTicketCancellation } from "./matchmaking.js";
+import { isTerminalStatus, requestTicketCancellation } from "./matchmaking.js";
 import type {
   MatchmakingJoinOptions,
   MatchmakingPoolReference,
@@ -550,7 +559,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
         ticket.onStatusChange(() => {
           if (
             this.activeQueueTicket === ticket &&
-            isTerminalQueueStatus(ticket.status)
+            isTerminalStatus(ticket.status)
           ) {
             this.activeQueueTicket = undefined;
           }
@@ -567,7 +576,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
   ): Promise<MatchmakingTicketSnapshot<TApp>> {
     this.assertActive();
     const ticket = this.activeQueueTicket;
-    if (ticket && !isTerminalQueueStatus(ticket.status))
+    if (ticket && !isTerminalStatus(ticket.status))
       return ticket.cancel(options);
     const target = this.snapshot.queuedTicket;
     if (!target) throw new FlareLobbyError("CONFLICT");
@@ -911,75 +920,10 @@ function isPartyEventType(value: unknown): value is PartyEventType {
   );
 }
 
-function isTerminalQueueStatus(
-  status: MatchmakingTicketSnapshot["status"],
-): boolean {
-  return status === "matched" || status === "cancelled" || status === "expired";
-}
-
 function assertPartyId(partyId: string): void {
   if (!isNonEmptyString(partyId)) {
     throw new FlareLobbyError("INVALID_PAYLOAD");
   }
-}
-
-function requestSignalOptions(signal: AbortSignal | undefined): {
-  readonly signal?: AbortSignal;
-} {
-  return signal === undefined ? {} : { signal };
-}
-
-function createRequestId(factory: () => RequestId): RequestId {
-  try {
-    const requestId = factory();
-    if (!isNonEmptyString(requestId)) {
-      throw new Error("invalid request id");
-    }
-    return requestId;
-  } catch {
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-}
-
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) {
-    throw new FlareLobbyError("CANCELLED");
-  }
-}
-
-function compactJsonObject(
-  values: Readonly<Record<string, JsonValue | undefined>>,
-): JsonValue {
-  const result: Record<string, JsonValue> = {};
-  for (const [key, value] of Object.entries(values)) {
-    if (value !== undefined) {
-      result[key] = value;
-    }
-  }
-  return result;
-}
-
-function deepFreeze<TValue>(
-  value: TValue,
-  seen = new WeakSet<object>(),
-): TValue {
-  if (typeof value !== "object" || value === null || seen.has(value)) {
-    return value;
-  }
-
-  seen.add(value);
-  for (const child of Object.values(value as Record<string, unknown>)) {
-    deepFreeze(child, seen);
-  }
-  return Object.freeze(value);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0;
 }
 
 function isFiniteNonNegativeNumber(value: unknown): value is number {

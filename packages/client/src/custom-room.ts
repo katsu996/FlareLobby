@@ -1,4 +1,12 @@
 import {
+  compactJsonObject,
+  isRecord,
+  isNonEmptyString,
+  deepFreeze,
+  requestSignalOptions,
+  isRoomSnapshot,
+} from "./internal.js";
+import {
   normalizeRoomReconnectOptions,
   reconnectDelay,
   isRetryableReconnectError,
@@ -456,12 +464,6 @@ function requestOptions(
       ? {}
       : { requestId: options.requestId }),
   };
-}
-
-function requestSignalOptions(
-  signal: AbortSignal | undefined,
-): ClientRequestOptions {
-  return signal === undefined ? {} : { signal };
 }
 
 function appendQueryValue(
@@ -1261,28 +1263,8 @@ function parseRoomGameMessage<TApp extends AnyFlareLobbyApp>(
   }) as RoomGameMessage<TApp>;
 }
 
-function compactJsonObject(
-  values: Readonly<Record<string, JsonValue | undefined>>,
-): JsonObject {
-  const result: Record<string, JsonValue> = {};
-  for (const [key, value] of Object.entries(values)) {
-    if (value !== undefined) {
-      result[key] = value;
-    }
-  }
-  return result;
-}
-
 function toJsonValue(value: JsonValue | object): JsonValue {
   return value as JsonValue;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0;
 }
 
 function isCustomRoomJoinMethod(value: unknown): value is CustomRoomJoinMethod {
@@ -1293,28 +1275,6 @@ function isCustomRoomParticipantRole(
   value: unknown,
 ): value is CustomRoomParticipantRole {
   return value === "player" || value === "spectator";
-}
-
-function isRoomSnapshot<TApp extends AnyFlareLobbyApp = FlareLobbyApp>(
-  value: unknown,
-): value is RoomSnapshot<TApp> {
-  if (!isRecord(value)) {
-    return false;
-  }
-
-  const state = value["state"];
-  const room = value["room"];
-  return (
-    Number.isSafeInteger(value["revision"]) &&
-    (value["revision"] as number) >= 0 &&
-    Array.isArray(value["participants"]) &&
-    Array.isArray(value["teams"]) &&
-    isRecord(state) &&
-    isNonEmptyString(state["status"]) &&
-    isRecord(room) &&
-    isNonEmptyString(room["id"]) &&
-    (room["kind"] === "custom" || room["kind"] === "match")
-  );
 }
 
 function isHostSnapshot<TApp extends AnyFlareLobbyApp>(
@@ -1334,25 +1294,4 @@ function freezeSnapshot<TApp extends AnyFlareLobbyApp>(
   snapshot: RoomSnapshot<TApp>,
 ): RoomSnapshot<TApp> {
   return deepFreeze(snapshot);
-}
-
-function deepFreeze<TValue>(
-  value: TValue,
-  seen = new WeakSet<object>(),
-): TValue {
-  if (typeof value !== "object" || value === null) {
-    return value;
-  }
-
-  if (seen.has(value)) {
-    /* v8 ignore next -- JSON 由来の acyclic な値のみを凍結するため、循環参照は起きない防御です。 */
-    return value;
-  }
-
-  seen.add(value);
-  for (const nested of Object.values(value)) {
-    deepFreeze(nested, seen);
-  }
-  Object.freeze(value);
-  return value;
 }

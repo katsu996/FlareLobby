@@ -112,8 +112,7 @@ function createDeps(
     incrementRevision: vi.fn(),
     teamExists: (teamId: string) => teamId === "red" || teamId === "blue",
     setHost: vi.fn(),
-    invalidateResumeSessions: vi.fn(),
-    cancelDisconnectOperation: vi.fn(),
+    removeParticipant: vi.fn(),
     synchronizeAlarm: vi.fn(async () => undefined),
     broadcastRoomSnapshot: vi.fn((value: RoomSnapshot) => {
       calls.broadcast.push([value]);
@@ -340,6 +339,9 @@ describe("RoomOperations モジュール", () => {
       reason: "afk",
     });
     expect(byId.revision).toBe(2);
+    expect(withOther.persistence.removeParticipant).toHaveBeenCalledWith(
+      "participant-2",
+    );
 
     const byPlayer = await new RoomOperations(withOther).kick({
       gatewayPrincipal: envelope,
