@@ -1047,12 +1047,19 @@ class RoomImpl<
         this.snapshotState.revision,
         event.revision,
       );
-      if (revisionStatus === "gap" || revisionStatus === "out_of_order") {
+      // 接続時の完全 Snapshot だけは履歴の欠落を飛び越えて復旧できます。
+      const complete =
+        parsed.resumeToken !== undefined &&
+        parsed.snapshot.room.id === this.snapshotState.room.id;
+      if (
+        (revisionStatus === "gap" && !complete) ||
+        revisionStatus === "out_of_order"
+      ) {
         this.requestResync();
         return;
       }
 
-      if (revisionStatus === "next") {
+      if (revisionStatus === "next" || revisionStatus === "gap") {
         this.replaceSnapshot(parsed.snapshot);
       }
       this.notifyEventListeners(event);

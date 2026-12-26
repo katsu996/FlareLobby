@@ -180,4 +180,24 @@ export function migrateMatchPoolSchema(sql: SqlStorage): void {
       Date.now(),
     );
   }
+
+  if (currentVersion < 5) {
+    sql.exec(
+      `
+      CREATE TABLE flarelobby_queue_releases (
+        ticket_id TEXT PRIMARY KEY, party_id TEXT NOT NULL, retry_at INTEGER NOT NULL
+      );
+      CREATE INDEX idx_queue_retry ON flarelobby_queue_releases(retry_at);
+      CREATE INDEX idx_queue_ticket ON flarelobby_matchmaking_queue_players(ticket_id);
+      DELETE FROM flarelobby_matchmaking_queue_players WHERE NOT EXISTS (
+        SELECT 1 FROM flarelobby_matchmaking_tickets t WHERE t.ticket_id=flarelobby_matchmaking_queue_players.ticket_id
+          AND t.status IN ('creating','waiting','reserved')
+      );
+      CREATE INDEX idx_terminal_time ON flarelobby_matchmaking_tickets(COALESCE(matched_at, cancelled_at, expired_at));
+      CREATE INDEX idx_command_ticket ON flarelobby_matchmaking_processed_commands(json_extract(result_json,'$.id')) WHERE json_valid(result_json);
+      INSERT INTO flarelobby_matchmaking_schema_migrations (version, applied_at) VALUES (5, ?)
+    `,
+      Date.now(),
+    );
+  }
 }

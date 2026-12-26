@@ -17,6 +17,7 @@ import type { GatewayPrincipalEnvelope } from "../security.js";
 import type { RoomInitializationOptions } from "../room.js";
 import type { FlareLobbyObservabilityContext } from "../observability.js";
 import type { PartyQueueStartResult } from "../party.js";
+import type { RatingConfiguration } from "../rating.js";
 
 /** Match Pool が Party Durable Object へ要求するキュー凍結のスタブ契約です。 */
 export interface PartyQueueStub {
@@ -95,6 +96,8 @@ export interface MatchmakingMatchIntent {
   readonly matchId: string;
   readonly candidate: MatchCandidate;
   readonly room: MatchmakingMatchRoomRecord;
+  /** 初期化時のチーム順。現在の Room ではなく成立時の割当を使用します。 */
+  readonly teamIds?: readonly string[];
   readonly status: MatchmakingMatchIntentStatus;
   readonly attemptCount: number;
   readonly maxAttempts: number;
@@ -174,6 +177,8 @@ export interface MatchmakingTicketCreationOptions {
   readonly requestId: string;
   /** 数値、または `Rating` 形式の `{ value }` です。主体と Pool はサーバー側で補います。 */
   readonly rating: number | Partial<Rating>;
+  /** Gateway から受け取るサーバー設定。HTTP 本文からは受け付けません。 */
+  readonly ratingConfiguration?: RatingConfiguration;
   /** 省略時は初期化済み Pool のリージョンを保存します。 */
   readonly region?: string;
   /** 省略時は `unknown` を保存します。 */
@@ -356,7 +361,6 @@ export interface MatchIntentRow extends Record<string, SqlStorageValue> {
 export interface ProgressRow extends Record<string, SqlStorageValue> {
   waitingCount: number;
   activeCount: number;
-  ticketCount: number;
 }
 
 export interface NormalizedCreation {
@@ -411,6 +415,7 @@ export interface MatchPoolGatewayStub {
     readonly gatewayPrincipal: GatewayPrincipalEnvelope;
     readonly requestId: string;
     readonly rating: number | Partial<{ readonly value: number }>;
+    readonly ratingConfiguration?: RatingConfiguration;
     readonly inputMethod?: string;
     readonly inputMode?: string;
     readonly searchAttributes?: JsonObject;

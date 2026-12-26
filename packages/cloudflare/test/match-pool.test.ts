@@ -473,6 +473,50 @@ describe("Match Pool Durable Object", () => {
     await expect(stub.getNextAlarm()).resolves.toBeNull();
   });
 
+  it("既定期限内の最終検索で成立し、古い終端履歴だけを一括削除する", async () => {
+    const { stub } = await createInitializedPool();
+    const [a, b] = await Promise.all([
+      createGatewayPrincipal(crypto.randomUUID()),
+      createGatewayPrincipal(crypto.randomUUID()),
+    ]);
+    const first = await stub.createTicket(
+      createTicketOptions(a, { expiresAt: undefined }),
+    );
+    const second = await stub.createTicket(
+      createTicketOptions(b, { rating: 1900, expiresAt: undefined }),
+    );
+    const now = Date.parse(getQueuedAt(second)) + 60_000;
+    expect(first.expiresAtMs).toBeGreaterThan(now);
+    expect(
+      (await stub.searchAndReserveCandidates({ now })).candidates,
+    ).toHaveLength(1);
+    await stub.processPendingMatches({ now });
+    const matched = await stub.getTicket(first.id);
+    expect(matched?.status).toBe("matched");
+    const waiting = await stub.createTicket(createTicketOptions(a));
+    expect(await stub.pruneHistory(0)).toBe(0);
+    const deleted = await runInDurableObject(stub, (instance, state) => {
+      state.storage.sql.exec(
+        `UPDATE flarelobby_matchmaking_tickets SET matched_at='2000-01-01T00:00:00.000Z' WHERE status='matched'`,
+      );
+      return instance.pruneHistory(Date.now());
+    });
+    expect(deleted).toBe(2);
+    expect(await stub.getTicket(waiting.id)).toMatchObject({
+      status: "waiting",
+    });
+    expect(await stub.getTicket(first.id)).toBeNull();
+    await runInDurableObject(stub, (_, state) => {
+      for (const table of ["events", "processed_commands", "match_intents"]) {
+        expect(
+          state.storage.sql
+            .exec(`SELECT COUNT(*) AS n FROM flarelobby_matchmaking_${table}`)
+            .one()["n"],
+        ).toBe(table === "events" ? 2 : table === "processed_commands" ? 1 : 0);
+      }
+    });
+  });
+
   it("検索幅変更時刻の Alarm で候補探索を起動する", async () => {
     const { stub } = await createInitializedPool();
     const firstPrincipal = await createGatewayPrincipal(
@@ -1036,6 +1080,47 @@ describe("Match Pool Durable Object", () => {
     ).resolves.toMatchObject({ status: "cancelled" });
   });
 
+  it("相対期限の再送は期限を延長せず、取消の再送は対象を検証する", async () => {
+    const { stub } = await createInitializedPool();
+    const gatewayPrincipal = await createGatewayPrincipal(crypto.randomUUID());
+    const opts = createTicketOptions(gatewayPrincipal, {
+      ttlMs: 60000,
+      expiresAt: undefined,
+    });
+    const first = await stub.createTicket(opts);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await stub.createTicket(opts)).toEqual(first);
+    const cancel = {
+      gatewayPrincipal,
+      requestId: crypto.randomUUID(),
+      requestPayload: {},
+    };
+    await stub.cancelTicket({ ...cancel, ticketId: first.id });
+    const second = await stub.createTicket(
+      createTicketOptions(gatewayPrincipal),
+    );
+    expect(
+      await captureErrorCode(stub, (instance) =>
+        instance.cancelTicket({ ...cancel, ticketId: second.id }),
+      ),
+    ).toBe("CONFLICT");
+    expect((await stub.getTicket(second.id))?.status).toBe("waiting");
+  });
+
+  it("既定期限でも60秒後の検索幅で成立できる", async () => {
+    const { stub } = await createInitializedPool();
+    for (const rating of [1500, 1800])
+      await stub.createTicket(
+        createTicketOptions(await createGatewayPrincipal(crypto.randomUUID()), {
+          rating,
+          expiresAt: undefined,
+        }),
+      );
+    expect(
+      (await stub.searchCandidates({ now: Date.now() + 61000 })).candidates,
+    ).toHaveLength(1);
+  });
+
   it("expireTicket は期限と状態の境界を検査する", async () => {
     const { stub } = await createInitializedPool();
     const principal = await createGatewayPrincipal(
@@ -1066,6 +1151,10 @@ describe("Match Pool Durable Object", () => {
     );
     await expect(stub.expireDueTickets()).resolves.toEqual([]);
 
+    const next = await stub.createTicket(
+      createTicketOptions(principal, { rating: 400 }),
+    );
+    expect(next.status).toBe("waiting");
     // 成立済みチケットは期限切れにできない
     const firstPrincipal = await createGatewayPrincipal(
       `principal-${crypto.randomUUID()}`,

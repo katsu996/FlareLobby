@@ -22,6 +22,14 @@ const reportPaths = [
     label: "@flarelobby/example-local-demo",
     path: "examples/local-demo/coverage/coverage-summary.json",
   },
+  {
+    label: "@flarelobby/example-hosted-demo",
+    path: "examples/hosted-demo/coverage/coverage-summary.json",
+  },
+  {
+    label: "supabase auth",
+    path: "templates/supabase/coverage/coverage-summary.json",
+  },
 ];
 const metrics = ["lines", "statements", "branches", "functions"];
 

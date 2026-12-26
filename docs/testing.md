@@ -237,6 +237,8 @@ token/secret（`Authorization` の Bearer 値とテスト秘密値）はマス�
 CI では失敗時に同ディレクトリを artifact `consumer-failure-<run number>`
 として 14 日間保存します。
 
+`pnpm test` と `pnpm test:coverage` は主要 4 パッケージ、local-demo、hosted-demo、Supabase テンプレートの認証テストを実行します。ブラウザ検証は別途 `pnpm build` 後に `pnpm test:e2e` を実行します。CI と `release:check` も Chromium で招待リンクを検証します。`HOSTED_DEMO_ORIGIN` を省略するとローカル専用の Wrangler が起動します。実 Supabase を使う認証確認だけは staging 用の URL と `HOSTED_DEMO_E2E_AUTH=1` が必要です。
+
 ## CI のツールバージョン
 
 Continuous Verification と Documentation Pages は Node.js 24 系と pnpm 12 系を検証します。

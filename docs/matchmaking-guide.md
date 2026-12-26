@@ -53,13 +53,14 @@ const lobby = defineFlareLobby({
 
 ## チケットを待つ
 
+Gateway では、認証されたプレイヤーの D1 レート（未登録なら Pool の初期値）を使います。旧 SDK の `rating` 指定では変更できません。既定の待機期限は 90 秒です。`ttlMs` が 60 秒以下だと、60 秒後の最終検索幅には到達しません。
+
 ```ts
 const ticket = await client.joinMatchmaking("ranked-jp", {
   // 省略すると D1 のこの主体の最新値を使用します。
-  rating: 1_500,
   region: "jp",
   inputMethod: "keyboard_mouse",
-  ttlMs: 60_000,
+  ttlMs: 90_000,
 });
 
 const stop = ticket.on("progress", (progress) => {

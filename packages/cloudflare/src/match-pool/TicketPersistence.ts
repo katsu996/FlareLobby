@@ -78,9 +78,39 @@ export class TicketPersistence {
     );
   }
 
+  public scheduleRelease(ticketId: string, partyId: string): void {
+    this.ctx.storage.sql.exec(
+      `INSERT OR REPLACE INTO flarelobby_queue_releases(ticket_id,party_id,retry_at) VALUES (?,?,?)`,
+      ticketId,
+      partyId,
+      Date.now() + 30_000,
+    );
+  }
+
+  public clearRelease(ticketId: string): void {
+    this.ctx.storage.sql.exec(
+      "DELETE FROM flarelobby_queue_releases WHERE ticket_id=?",
+      ticketId,
+    );
+  }
+
+  public async releaseParty(ticketId: string, partyId: string): Promise<void> {
+    try {
+      const stub = this.env.FLARE_LOBBY_PARTIES.getByName(
+        partyId,
+      ) as unknown as PartyQueueStub;
+      await stub.endQueueTicket({ ticketId });
+      this.clearRelease(ticketId);
+    } catch {
+      this.scheduleRelease(ticketId, partyId);
+      console.warn("Party のキュー解除を Alarm で再試行します。");
+    }
+  }
+
   /** Party への解除通知が失敗してもチケット遷移は妨げません。 */
   public async releaseTicketQueues(rows: readonly TicketRow[]): Promise<void> {
     for (const row of rows) {
+      if (row.partyId !== null) this.scheduleRelease(row.ticketId, row.partyId);
       this.ctx.storage.sql.exec(
         `DELETE FROM flarelobby_matchmaking_queue_players
          WHERE ticket_id = ?`,
@@ -88,18 +118,19 @@ export class TicketPersistence {
       );
     }
 
+    if (!rows.some((row) => row.partyId !== null)) return;
+    // RPC の途中で停止しても、確定済みチケットの凍結解除を再開する。
+    const retryAt = this.ctx.storage.sql
+      .exec<{ at: number }>(
+        "SELECT MIN(retry_at) AS at FROM flarelobby_queue_releases",
+      )
+      .one().at;
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || retryAt < current)
+      await this.ctx.storage.setAlarm(retryAt);
     for (const row of rows) {
-      if (row.partyId === null) {
-        continue;
-      }
-      const partyStub = this.env.FLARE_LOBBY_PARTIES.getByName(
-        row.partyId,
-      ) as unknown as PartyQueueStub;
-      try {
-        await partyStub.endQueueTicket({ ticketId: row.ticketId });
-      } catch {
-        // 無活動 TTL の Alarm 掃除が最終的に整合させます。
-      }
+      if (row.partyId !== null)
+        await this.releaseParty(row.ticketId, row.partyId);
     }
   }
 
@@ -527,10 +558,9 @@ export class TicketPersistence {
     return this.ctx.storage.sql
       .exec<ProgressRow>(
         `SELECT
-          COALESCE(SUM(CASE WHEN status = 'waiting' THEN 1 ELSE 0 END), 0) AS waitingCount,
-          COALESCE(SUM(CASE WHEN status IN ('creating', 'waiting', 'reserved') THEN 1 ELSE 0 END), 0) AS activeCount,
-          COUNT(*) AS ticketCount
-         FROM flarelobby_matchmaking_tickets`,
+          COUNT(*) FILTER (WHERE status='waiting') AS waitingCount,
+          COUNT(*) AS activeCount
+         FROM flarelobby_matchmaking_tickets WHERE status IN ('creating','waiting','reserved')`,
       )
       .one();
   }

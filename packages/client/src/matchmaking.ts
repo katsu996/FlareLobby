@@ -42,7 +42,7 @@ export type MatchmakingPoolReference = MatchmakingPool | string;
 /** マッチング参加時の公開オプションです。 */
 export interface MatchmakingJoinOptions {
   readonly requestId?: RequestId;
-  /** 省略時はサーバー側の設定済みレーティングを使用します。 */
+  /** @deprecated Gateway は指定値にかかわらずサーバー側のレーティングを使用します。 */
   readonly rating?: number | Pick<Rating, "value">;
   readonly region?: string;
   readonly inputMethod?: string;
@@ -174,6 +174,11 @@ export interface MatchmakingClientApi<
     pool: MatchmakingPoolReference,
     options?: MatchmakingJoinOptions,
   ): Promise<MatchmakingTicket<TApp>>;
+  getMatchmakingTicket(
+    poolId: string,
+    ticketId: string,
+    options?: MatchmakingTicketRequestOptions,
+  ): Promise<MatchmakingTicket<TApp>>;
   findMatch(
     pool: MatchmakingPoolReference,
     options?: MatchmakingJoinOptions,
@@ -287,6 +292,33 @@ export function createMatchmakingApi<
       }
 
       return ticket;
+    },
+    getMatchmakingTicket: async (poolId, ticketId, options = {}) => {
+      if (disposed) throw new FlareLobbyError("CANCELLED");
+      if (!isNonEmptyString(poolId) || !isNonEmptyString(ticketId))
+        throw new FlareLobbyError("INVALID_PAYLOAD");
+      const raw = await transport.request<unknown>(
+        createTicketPath(poolId, ticketId),
+        requestSignalOptions(options.signal),
+      );
+      const parsed = parseTicketEnvelope<TApp>(raw);
+      if (parsed.ticket.id !== ticketId || parsed.ticket.pool.id !== poolId)
+        throw new FlareLobbyError("INVALID_MESSAGE");
+      const ticket = new MatchmakingTicketImpl(
+        transport,
+        parsed.ticket,
+        poolId,
+        parsed.connection,
+        undefined,
+      );
+      if (!registerTicket(ticket)) throw new FlareLobbyError("CANCELLED");
+      try {
+        await ticket.start(options.signal);
+        return ticket;
+      } catch (error) {
+        ticket.dispose();
+        throw normalizeClientError(error);
+      }
     },
     findMatch: async (pool, options = {}) => {
       const ticket = await joinTicket(pool, options);
@@ -1233,6 +1265,18 @@ function parseTicketSafely<TApp extends AnyFlareLobbyApp>(
     return null;
   }
 
+  const players = value["players"];
+  if (players !== undefined) {
+    if (!Array.isArray(players)) return null;
+    const ids = players.map((member) =>
+      isRecord(member) ? member["id"] : member,
+    );
+    if (!ids.every(isNonEmptyString)) return null;
+    return deepFreeze({
+      ...value,
+      players: ids,
+    } as unknown as MatchmakingTicketSnapshot<TApp>);
+  }
   return deepFreeze(value as unknown as MatchmakingTicketSnapshot<TApp>);
 }
 

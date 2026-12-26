@@ -736,6 +736,7 @@ describe("Matchmaking match settlement", () => {
       nextAttemptAt: null,
     });
     expect(events.map((event) => event.type)).not.toContain("matched");
+    expect(events.at(-1)?.type).toBe("cancelled");
   });
 });
 
@@ -804,6 +805,7 @@ describe("Matchmaking Gateway 経由の試合結果登録", () => {
     }>();
     expect(payload.applied).toBe(true);
 
+    await removeRoomState(matched.result.room.id);
     const replayed = await fetchResultWorker(
       resultWorker,
       resultPath(matchId),

@@ -228,6 +228,34 @@ describe("パーティー単位のマッチング統合", () => {
     ).resolves.toMatchObject({ queuedTicket: { ticketId: ticket.id } });
   });
 
+  it("凍結後に処理が中断しても、保存済みの解除要求から Alarm で復旧する", async () => {
+    const pool = createPartyPool();
+    const poolKey = createMatchmakingPoolKey(pool);
+    const stub = env.FLARE_LOBBY_MATCH_POOLS.getByName(poolKey);
+    await stub.initialize({ pool });
+    const party = await createTestParty("recovery");
+    const gatewayPrincipal = await createGatewayPrincipal(party.leaderPlayerId);
+    const partyStub = env.FLARE_LOBBY_PARTIES.getByName(party.partyId);
+    const ticketId = crypto.randomUUID();
+    await partyStub.beginQueueTicket({ gatewayPrincipal, ticketId, poolKey });
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO flarelobby_queue_releases(ticket_id,party_id,retry_at) VALUES(?,?,0)",
+        ticketId,
+        party.partyId,
+      );
+      await instance.alarm!();
+      expect(
+        state.storage.sql
+          .exec("SELECT * FROM flarelobby_queue_releases")
+          .toArray(),
+      ).toEqual([]);
+    });
+    expect(
+      (await partyStub.getSnapshot({ gatewayPrincipal }))?.queuedTicket,
+    ).toBeNull();
+  });
+
   it("待機中の解散でチケットがキャンセルされる", async () => {
     const pool = createPartyPool();
     const poolStub = env.FLARE_LOBBY_MATCH_POOLS.getByName(

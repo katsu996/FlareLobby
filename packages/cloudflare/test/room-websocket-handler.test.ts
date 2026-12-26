@@ -111,7 +111,7 @@ function createDeps(
     synchronizeAlarm: vi.fn(async () => undefined),
     storeWebSocketConnection: vi.fn(),
     markWebSocketDisconnected: vi.fn(async () => undefined),
-    expireDisconnectedParticipant: () => "noop" as const,
+    expireDisconnectedParticipant: async () => "noop" as const,
     cancelDisconnectOperation: vi.fn(),
     createRoomSnapshotEvent: (value: RoomSnapshot) =>
       ({

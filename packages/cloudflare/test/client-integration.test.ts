@@ -46,6 +46,14 @@ const integrationLobby = defineFlareLobby({
   matchmakingPools: [
     {
       ...integrationPool,
+      id: "team",
+      mode: "2v2",
+      maxPartySize: 2,
+      teamSize: 2,
+      rating: { algorithm: "glicko-2", initialRating: 1800 },
+    },
+    {
+      ...integrationPool,
       rating: { initialRating: 1_500, kFactor: 32 },
       matchRoom: {
         settings: { map: "arena", mode: "ranked" },
@@ -246,7 +254,7 @@ async function runWorker(request: Request): Promise<Response> {
   return response;
 }
 
-function createClient(label = crypto.randomUUID()): {
+function createClient(label: string = crypto.randomUUID()): {
   readonly client: FlareLobbyClient;
   readonly sockets: Set<WorkerWebSocketAdapter>;
 } {
@@ -411,6 +419,63 @@ afterEach(() => {
 });
 
 describe("Workers Client SDK 横断統合", () => {
+  it("2対2の全員が自身の参加者として同じ Room に接続する", async () => {
+    const teams = await Promise.all(
+      ["a", "b"].map(async (prefix) => {
+        const leaderId = `${prefix}-leader-${crypto.randomUUID()}` as const;
+        const memberId = `${prefix}-member-${crypto.randomUUID()}` as const;
+        const leader = createClient(leaderId).client;
+        const member = createClient(memberId).client;
+        const party = await leader.createParty();
+        const invite = await party.invite(`${memberId}-player`);
+        const joined = await member.joinParty({
+          partyId: party.id,
+          token: invite.token,
+        });
+        return { leaderId, memberId, party, joined, member };
+      }),
+    );
+    const players = [];
+    for (const { party, leaderId, memberId, member, joined } of teams) {
+      const ticket = await party.joinRankedQueue("team");
+      const other = await member.getMatchmakingTicket("team", ticket.id);
+      expect((await member.getRating("team")).value).toBe(1800);
+      expect(ticket.snapshot.rating.value).toBe(1800);
+      expect(other.snapshot.players).toEqual(
+        [`${leaderId}-player`, `${memberId}-player`].sort(),
+      );
+      if (ticket.status === "waiting") {
+        await expect(other.cancel()).rejects.toMatchObject({
+          code: "FORBIDDEN",
+        });
+        await waitForCondition(
+          () => joined.snapshot.queuedTicket?.ticketId === ticket.id,
+        );
+      }
+      players.push({ id: leaderId, ticket }, { id: memberId, ticket: other });
+    }
+    const rooms = await Promise.all(
+      players.map((p) => p.ticket.waitForMatch()),
+    );
+    expect(new Set(rooms.map((r) => r.snapshot.room.id)).size).toBe(1);
+    for (const [i, r] of rooms.entries()) {
+      expect(r.snapshot.participants).toHaveLength(4);
+      expect(
+        r.snapshot.participants.find((p) => p.id === r.participantId),
+      ).toMatchObject({ player: { id: `${players[i]!.id}-player` } });
+    }
+    const match = rooms[0]!.snapshot.room;
+    if (match.kind !== "match") throw new Error("対戦 Room が必要です");
+    const result = await teams[0]!.member.request<{
+      applied: boolean;
+      match: { participants: unknown[] };
+    }>(
+      `/v1/matchmaking/pools/team/matches/${encodeURIComponent(match.matchId)}/result`,
+      { method: "POST", body: { resultId: crypto.randomUUID(), result: 1 } },
+    );
+    expect(result.applied).toBe(true);
+    expect(result.match.participants).toHaveLength(4);
+  });
   it("D1 migrationとDurable ObjectのBindingをWorkers Runtimeへ適用できる", async () => {
     const migrations = await env.FLARE_LOBBY_DB.prepare(
       "SELECT name FROM d1_migrations",
@@ -474,6 +539,18 @@ describe("Workers Client SDK 横断統合", () => {
       (snapshot) => snapshot.participants.length === 1,
     );
     expect(host.snapshot.participants).toHaveLength(1);
+  });
+
+  it("kick された接続は次の変更を受け取らない", async () => {
+    const host = await createClient().client.createCustomRoom();
+    const player = await createClient().client.joinCustomRoom({
+      roomId: host.id,
+    });
+    const before = player.snapshot.revision;
+    await host.kick(player.participantId);
+    await host.setReady(true);
+    await waitForRoomStatus(player, "disconnected");
+    expect(player.snapshot.revision).toBe(before);
   });
 
   it("満員直前の同時参加で定員を超えず、同じチケット作成要求を重複処理しない", async () => {

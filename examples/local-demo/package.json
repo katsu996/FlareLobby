@@ -8,7 +8,7 @@
     "dev": "pnpm run build:browser && wrangler dev --config wrangler.jsonc",
     "deploy": "pnpm run build:browser && wrangler deploy --config wrangler.jsonc",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p browser.tsconfig.json --noEmit && tsc -p test/tsconfig.json --noEmit",
-    "test:unit": "vitest run --config vitest.config.ts test/rps-game.test.ts",
+    "test:unit": "vitest run --config vitest.config.ts --exclude '**/*.integration.test.ts'",
     "test:integration": "vitest run --config vitest.config.ts test/worker.integration.test.ts"
   },
   "dependencies": {

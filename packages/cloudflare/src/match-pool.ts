@@ -47,6 +47,7 @@ import {
   normalizeCandidate,
   normalizeEventQuery,
   normalizeTicketId,
+  getTicketMemberIds,
   parseCandidate,
   parseAfterSequence,
   isRecord,
@@ -305,7 +306,54 @@ export class MatchPoolDurableObject
       revision: pool.revision,
       waitingCount: progress.waitingCount,
       activeCount: progress.activeCount,
-      ticketCount: progress.ticketCount,
+      ticketCount: this.ctx.storage.sql
+        .exec<{ total: number }>(
+          "SELECT COUNT(*) AS total FROM flarelobby_matchmaking_tickets",
+        )
+        .one().total,
+    });
+  }
+
+  /** 結果登録・再送の受付期間が終了した履歴だけを運用側から削除します。 */
+  public async pruneHistory(beforeMs: number): Promise<number> {
+    if (
+      !Number.isSafeInteger(beforeMs) ||
+      beforeMs < 0 ||
+      beforeMs > Date.now()
+    )
+      throw new FlareLobbyError("INVALID_PAYLOAD");
+    const sql = this.ctx.storage.sql;
+    return this.ctx.storage.transactionSync(() => {
+      const tickets = sql
+        .exec<{ id: string; candidateId: string | null }>(
+          `SELECT ticket_id AS id,json_extract(reserved_candidate_json,'$.id') AS candidateId
+        FROM flarelobby_matchmaking_tickets WHERE COALESCE(matched_at,cancelled_at,expired_at) < ?
+          AND status IN ('matched','cancelled','expired')
+          AND ticket_id NOT IN (SELECT ticket_id FROM flarelobby_queue_releases)
+        ORDER BY COALESCE(matched_at,cancelled_at,expired_at) LIMIT 64`,
+          new Date(beforeMs).toISOString(),
+        )
+        .toArray();
+      for (const { id, candidateId } of tickets) {
+        sql.exec(
+          "DELETE FROM flarelobby_matchmaking_events WHERE ticket_id=?",
+          id,
+        );
+        sql.exec(
+          `DELETE FROM flarelobby_matchmaking_processed_commands WHERE json_valid(result_json) AND json_extract(result_json,'$.id')=?`,
+          id,
+        );
+        if (candidateId !== null)
+          sql.exec(
+            `DELETE FROM flarelobby_matchmaking_match_intents WHERE candidate_id=? AND status IN ('matched','failed')`,
+            candidateId,
+          );
+        sql.exec(
+          "DELETE FROM flarelobby_matchmaking_tickets WHERE ticket_id=?",
+          id,
+        );
+      }
+      return tickets.length;
     });
   }
 
@@ -576,7 +624,7 @@ export class MatchPoolDurableObject
     return this.ctx.storage.getAlarm();
   }
 
-  /** チケット状態イベントを取得します。主体は対象チケットの所有者に限ります。 */
+  /** チケット作成時の構成員だけが状態イベントを取得できます。 */
   public async getTicketEvents(
     options: MatchmakingTicketEventQueryOptions,
   ): Promise<readonly MatchmakingTicketEvent[]> {
@@ -590,7 +638,7 @@ export class MatchPoolDurableObject
       });
     }
 
-    if (ticket.playerId !== principal.playerId) {
+    if (!getTicketMemberIds(ticket).includes(principal.playerId)) {
       throw new FlareLobbyError("FORBIDDEN");
     }
 
@@ -643,7 +691,7 @@ export class MatchPoolDurableObject
       );
     }
 
-    if (ticket.playerId !== principal.playerId) {
+    if (!getTicketMemberIds(ticket).includes(principal.playerId)) {
       return createErrorResponse(new FlareLobbyError("FORBIDDEN"));
     }
 
