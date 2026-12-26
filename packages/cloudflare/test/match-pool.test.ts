@@ -308,6 +308,41 @@ describe("Match Pool Durable Object", () => {
     });
   });
 
+  it("Alarm 前でも片方の期限が来た候補を手動予約しない", async () => {
+    const { stub } = await createInitializedPool();
+    const first = await stub.createTicket(
+      createTicketOptions(await createGatewayPrincipal(crypto.randomUUID())),
+    );
+    const second = await stub.createTicket(
+      createTicketOptions(await createGatewayPrincipal(crypto.randomUUID()), {
+        rating: 2000,
+      }),
+    );
+    await runInDurableObject(
+      stub,
+      async (instance: MatchPoolDurableObject, state) => {
+        state.storage.sql.exec(
+          "UPDATE flarelobby_matchmaking_tickets SET expires_at_ms=? WHERE ticket_id=?",
+          Date.now(),
+          second.id,
+        );
+        const candidate = {
+          id: "expired",
+          pool: first.pool,
+          ticketIds: [first.id, second.id] as const,
+          createdAt: new Date().toISOString(),
+        };
+        await expect(
+          instance.reserveCandidate({ candidate }),
+        ).rejects.toMatchObject({ code: "CONFLICT" });
+        expect((await instance.getTicket(first.id))?.status).toBe("waiting");
+        expect(
+          await instance.getMatchIntent({ candidateId: candidate.id }),
+        ).toBeNull();
+      },
+    );
+  });
+
   it("成立処理後のキャンセル競合は CONFLICT で拒否し、matched を維持する", async () => {
     const { stub } = await createInitializedPool();
     const firstPrincipal = await createGatewayPrincipal(

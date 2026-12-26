@@ -184,125 +184,34 @@ export class FlareLobbyWebSocketConnectionImpl implements FlareLobbyWebSocketCon
       throw encoded.error;
     }
 
-    if (timeoutMs === undefined) {
-      return new Promise<TResponse>((resolve, reject) => {
-        let settled = false;
-        const abortListener =
-          options.signal === undefined
-            ? undefined
-            : (): void => {
-                /* v8 ignore next -- 確定時に購読解除するため、確定後の通知は届かない防御です。 */
-                if (settled) {
-                  return;
-                }
-                settled = true;
-                this.removePending(requestId);
-                reject(new FlareLobbyError("CANCELLED", { requestId }));
-              };
-
-        const resolvePending = (value: JsonValue): void => {
-          /* v8 ignore next -- 確定時に登録削除するため、二重解決は起きない防御です。 */
-          if (settled) {
-            return;
-          }
-          settled = true;
-          this.removePending(requestId);
-          resolve(value as TResponse);
-        };
-        const rejectPending = (error: FlareLobbyError): void => {
-          /* v8 ignore next -- 確定時に登録削除するため、二重解決は起きない防御です。 */
-          if (settled) {
-            return;
-          }
-          settled = true;
-          this.removePending(requestId);
-          reject(error);
-        };
-
-        this.pending.set(requestId, {
-          resolve: resolvePending,
-          reject: rejectPending,
-          signal: options.signal,
-          abortListener,
-          timeoutId: undefined,
-        });
-
-        if (options.signal !== undefined && abortListener !== undefined) {
-          options.signal.addEventListener("abort", abortListener, {
-            once: true,
-          });
-          /* v8 ignore next -- 送信前に中止を確認済みのため、登録直後の中止済みは起きない防御です。 */
-          if (options.signal.aborted) {
-            abortListener();
-            return;
-          }
-        }
-
-        try {
-          this.socket.send(encoded.value);
-        } catch {
-          rejectPending(
-            new FlareLobbyError("CONNECTION_FAILED", { requestId }),
-          );
-        }
-      });
+    if (this.pending.has(requestId)) {
+      throw new FlareLobbyError("CONFLICT", { requestId });
     }
 
     return new Promise<TResponse>((resolve, reject) => {
       let settled = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const cleanupTimer = (): void => {
-        if (timer !== undefined) {
-          clearTimeout(timer);
-          timer = undefined;
-        }
-      };
-      const abortListener =
-        options.signal === undefined
-          ? undefined
-          : (): void => {
-              /* v8 ignore next -- 確定時に購読解除するため、確定後の通知は届かない防御です。 */
-              if (settled) {
-                return;
-              }
-              settled = true;
-              cleanupTimer();
-              this.removePending(requestId);
-              reject(new FlareLobbyError("CANCELLED", { requestId }));
-            };
-      const timeoutListener = (): void => {
-        /* v8 ignore next -- 期限切れで登録削除するため、確定後の発火は起きない防御です。 */
-        if (settled) {
-          return;
-        }
+      const finish = (): boolean => {
+        if (settled) return false;
         settled = true;
-        // 期限切れで pending 登録を削除するが、他の command が使う接続は閉じない。
         this.removePending(requestId);
-        reject(new FlareLobbyError("TIMEOUT", { requestId }));
+        return true;
       };
-
       const resolvePending = (value: JsonValue): void => {
-        /* v8 ignore next -- 確定時に登録削除するため、二重解決は起きない防御です。 */
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanupTimer();
-        this.removePending(requestId);
-        resolve(value as TResponse);
+        if (finish()) resolve(value as TResponse);
       };
       const rejectPending = (error: FlareLobbyError): void => {
-        /* v8 ignore next -- 確定時に登録削除するため、二重解決は起きない防御です。 */
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanupTimer();
-        this.removePending(requestId);
-        reject(error);
+        if (finish()) reject(error);
       };
-
-      timer = setTimeout(timeoutListener, timeoutMs);
+      const abortListener = () =>
+        rejectPending(new FlareLobbyError("CANCELLED", { requestId }));
+      const timer =
+        timeoutMs === undefined
+          ? undefined
+          : setTimeout(
+              () =>
+                rejectPending(new FlareLobbyError("TIMEOUT", { requestId })),
+              timeoutMs,
+            );
       this.pending.set(requestId, {
         resolve: resolvePending,
         reject: rejectPending,
@@ -311,7 +220,7 @@ export class FlareLobbyWebSocketConnectionImpl implements FlareLobbyWebSocketCon
         timeoutId: timer,
       });
 
-      if (options.signal !== undefined && abortListener !== undefined) {
+      if (options.signal !== undefined) {
         options.signal.addEventListener("abort", abortListener, {
           once: true,
         });

@@ -362,7 +362,8 @@ export function selectMatchCandidates(
       : normalizePositiveSafeInteger(options.maxMatches, "maxMatches");
   const orderedTickets = tickets
     .map(normalizeSearchTicket)
-    .sort(compareSearchTickets);
+    .sort(compareSearchTickets)
+    .slice(0, policy.maxTicketsPerSearch);
   const selected: MatchmakingCandidateEvaluation[] = [];
   const selectedTicketIds = new Set<string>();
   // 古いチケット同士だけで探索予算を使い切らず、全域の近接レートから評価する。

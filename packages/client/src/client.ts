@@ -605,9 +605,7 @@ class FlareLobbyClientImpl<
         const connection = create(socket, () => connections.delete(connection));
         connections.add(connection);
         pending.track(connection);
-        await connection.waitForOpen(
-          timeoutMs === undefined ? options.signal : undefined,
-        );
+        await connection.waitForOpen();
         this.assertActive();
         return connection;
       },

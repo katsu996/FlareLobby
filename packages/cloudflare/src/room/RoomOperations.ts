@@ -44,6 +44,16 @@ import {
   assertWaitingRoom,
 } from "./RoomAuth.js";
 
+// 実行時に補った現在時刻は再送の同一性に含めない。
+function stateOperationRequest(
+  options: RoomStartMatchOptions | RoomCloseOptions,
+) {
+  return normalizeOperationRequest(options.requestId, options.requestPayload, {
+    participantId: options.participantId,
+    ...(options.at === undefined ? {} : { at: options.at }),
+  });
+}
+
 /**
  * Room 操作の依存インターフェース。
  * Durable Object から必要な機能を抽象化し、テスタビリティを確保。
@@ -364,11 +374,7 @@ export class RoomOperations {
   ): Promise<RoomOperationResult> {
     const normalized = normalizeStartMatchOptions(options);
     const actor = await this.deps.authenticateHost(normalized);
-    const request = normalizeOperationRequest(
-      normalized.requestId,
-      normalized.requestPayload,
-      { participantId: normalized.participantId, at: normalized.at },
-    );
+    const request = stateOperationRequest(options);
     const existing = this.deps.persistence.restoreOperationResult(
       request,
       ROOM_START_MATCH_COMMAND,
@@ -434,11 +440,7 @@ export class RoomOperations {
   public async close(options: RoomCloseOptions): Promise<RoomOperationResult> {
     const normalized = normalizeCloseOptions(options);
     const actor = await this.deps.authenticateHost(normalized);
-    const request = normalizeOperationRequest(
-      normalized.requestId,
-      normalized.requestPayload,
-      { participantId: normalized.participantId, at: normalized.at },
-    );
+    const request = stateOperationRequest(options);
     const existing = this.deps.persistence.restoreOperationResult(
       request,
       ROOM_CLOSE_COMMAND,

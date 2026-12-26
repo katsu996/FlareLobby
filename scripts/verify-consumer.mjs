@@ -1170,7 +1170,7 @@ async function stageServers(consumer) {
       "--host",
       "127.0.0.1",
     ],
-    { cwd: root },
+    { cwd: root, env: { VITE_FLARE_LOBBY_ENDPOINT: workerOrigin } },
     join(logDirectory, "vite.log"),
   );
   await waitForHttp(
@@ -1222,6 +1222,21 @@ async function runBrowserStage() {
     const second = await newPage("contextB", tokenB);
 
     try {
+      // harness ではなく配布画面の直列化を通して、成立待ち中の取消を確認する。
+      const standalone = await first.context.newPage();
+      await standalone.goto(viteOrigin);
+      await standalone.fill("#token", tokenA);
+      await standalone.click("#join-queue");
+      await standalone
+        .getByText(/1v1キューに参加:/)
+        .waitFor({ timeout: TIMEOUTS.browserStepMs });
+      await standalone.click("#cancel-queue");
+      await standalone
+        .getByText("キューを取り消しました。")
+        .waitFor({ timeout: TIMEOUTS.browserStepMs });
+      await standalone.close();
+      record("standalone-queue-cancel", true);
+
       // 作成・参加・準備・状態通知。
       const roomId = await first.page.evaluate(() =>
         window.__consumerHarness.createRoom(),

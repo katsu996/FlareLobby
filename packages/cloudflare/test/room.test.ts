@@ -799,6 +799,33 @@ describe("Room Durable Object のカスタムルーム操作", () => {
     ).toBe("CONFLICT");
   });
 
+  it("時刻を省略した開始・閉鎖の再送は初回の時刻と revision を返す", async () => {
+    const id = `room-${crypto.randomUUID()}`;
+    const room = env.FLARE_LOBBY_ROOMS.getByName(id);
+    const host = {
+      gatewayPrincipal: await createGatewayPrincipal("host", "player-host"),
+      participantId: "participant-host",
+    };
+    await room.initialize(
+      createRoomOptions(id, {
+        minimumPlayers: 1,
+        finishedRoomRetentionMs: 60_000,
+      }),
+    );
+    await room.setReady({ ...host, ready: true });
+    for (const command of ["startMatch", "close"] as const) {
+      const request = { ...host, requestId: command, requestPayload: {} };
+      const first = await room[command](request);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(await room[command](request)).toEqual(first);
+      expect(
+        await readErrorCode(() =>
+          room[command]({ ...request, at: "2026-08-11T00:00:00.000Z" }),
+        ),
+      ).toBe("CONFLICT");
+    }
+  });
+
   it("同じ要求 ID の再送では revision を二重に増やさず、閉鎖後の操作を拒否する", async () => {
     const roomId = `room-operations-idempotency-${crypto.randomUUID()}`;
     const room = env.FLARE_LOBBY_ROOMS.getByName(roomId);
