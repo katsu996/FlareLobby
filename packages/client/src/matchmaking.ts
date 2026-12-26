@@ -254,9 +254,8 @@ export function createMatchmakingApi<
     return true;
   };
 
-  const joinTicket = (
-    pool: MatchmakingPoolReference,
-    options: MatchmakingJoinOptions,
+  const trackTicket = (
+    start: () => Promise<MatchmakingTicketImpl<TApp>>,
   ): Promise<MatchmakingTicketImpl<TApp>> => {
     if (disposed) {
       return Promise.reject(new FlareLobbyError("CANCELLED"));
@@ -273,13 +272,18 @@ export function createMatchmakingApi<
     };
     pendingOperations.add(operation);
 
-    return Promise.race([
-      joinMatchmaking<TApp>(transport, pool, options, registerTicket),
-      disposedPromise,
-    ]).finally(() => {
+    return Promise.race([start(), disposedPromise]).finally(() => {
       pendingOperations.delete(operation);
     });
   };
+
+  const joinTicket = (
+    pool: MatchmakingPoolReference,
+    options: MatchmakingJoinOptions,
+  ) =>
+    trackTicket(() =>
+      joinMatchmaking<TApp>(transport, pool, options, registerTicket),
+    );
 
   return {
     joinMatchmaking: async (pool, options = {}) => {
@@ -293,33 +297,34 @@ export function createMatchmakingApi<
 
       return ticket;
     },
-    getMatchmakingTicket: async (poolId, ticketId, options = {}) => {
-      if (disposed) throw new FlareLobbyError("CANCELLED");
-      if (!isNonEmptyString(poolId) || !isNonEmptyString(ticketId))
-        throw new FlareLobbyError("INVALID_PAYLOAD");
-      const raw = await transport.request<unknown>(
-        createTicketPath(poolId, ticketId),
-        requestSignalOptions(options.signal),
-      );
-      const parsed = parseTicketEnvelope<TApp>(raw);
-      if (parsed.ticket.id !== ticketId || parsed.ticket.pool.id !== poolId)
-        throw new FlareLobbyError("INVALID_MESSAGE");
-      const ticket = new MatchmakingTicketImpl(
-        transport,
-        parsed.ticket,
-        poolId,
-        parsed.connection,
-        undefined,
-      );
-      if (!registerTicket(ticket)) throw new FlareLobbyError("CANCELLED");
-      try {
-        await ticket.start(options.signal);
-        return ticket;
-      } catch (error) {
-        ticket.dispose();
-        throw normalizeClientError(error);
-      }
-    },
+    getMatchmakingTicket: (poolId, ticketId, options = {}) =>
+      trackTicket(async () => {
+        if (!isNonEmptyString(poolId) || !isNonEmptyString(ticketId))
+          throw new FlareLobbyError("INVALID_PAYLOAD");
+        const raw = await transport.request<unknown>(
+          createTicketPath(poolId, ticketId),
+          requestSignalOptions(options.signal),
+        );
+        const parsed = parseTicketEnvelope<TApp>(raw);
+        if (parsed.ticket.id !== ticketId || parsed.ticket.pool.id !== poolId)
+          throw new FlareLobbyError("INVALID_MESSAGE");
+        const ticket = new MatchmakingTicketImpl(
+          transport,
+          parsed.ticket,
+          poolId,
+          parsed.connection,
+          undefined,
+        );
+        if (!registerTicket(ticket)) throw new FlareLobbyError("CANCELLED");
+        try {
+          await ticket.start(options.signal);
+          throwIfAborted(options.signal);
+          return ticket;
+        } catch (error) {
+          ticket.dispose();
+          throw normalizeClientError(error);
+        }
+      }),
     findMatch: async (pool, options = {}) => {
       const ticket = await joinTicket(pool, options);
       if (disposed) {
