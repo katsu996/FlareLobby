@@ -7,16 +7,13 @@ import {
   elo,
   glicko2,
 } from "@flarelobby/core";
-import type {
-  EloCalculation,
-  EloEngine,
-  Glicko2Calculation,
-  Glicko2Engine,
-  MatchmakingPool,
-  Rating,
-  RatingResult,
-} from "@flarelobby/core";
-import type { RatingRow } from "./rating-storage.js";
+import type { MatchmakingPool, Rating, RatingResult } from "@flarelobby/core";
+import {
+  calculateDuel,
+  calculateTeamParticipants,
+} from "./rating-calculation.js";
+import { ensureRatingSchema } from "./rating-schema.js";
+export { ensureRatingSchema };
 import {
   ensureRatingRows,
   readTeamRatingState,
@@ -27,7 +24,6 @@ import {
   readTeamMatchRecords,
   TEAM_MATCH_SELECT,
   MATCH_SELECT,
-  toRatingResult,
   readRatingState,
   readRatingRow,
   findExistingMatch,
@@ -185,241 +181,9 @@ export const DEFAULT_RATING_CONFLICT_RETRY_COUNT = 3;
 const DEFAULT_MATCH_HISTORY_PAGE_SIZE = 20;
 const MAX_MATCH_HISTORY_PAGE_SIZE = 100;
 
-const RATING_SCHEMA_STATEMENTS = Object.freeze([
-  `CREATE TABLE IF NOT EXISTS flarelobby_rating_seasons (
-     game_id TEXT NOT NULL,
-     season_id TEXT NOT NULL,
-     pool_id TEXT NOT NULL,
-     initial_rating REAL NOT NULL,
-     k_factor REAL NOT NULL,
-     created_at INTEGER NOT NULL,
-     updated_at INTEGER NOT NULL,
-     PRIMARY KEY (game_id, season_id, pool_id)
-   )`,
-  `CREATE TABLE IF NOT EXISTS flarelobby_ratings (
-     player_id TEXT NOT NULL,
-     game_id TEXT NOT NULL,
-     season_id TEXT NOT NULL,
-     pool_id TEXT NOT NULL,
-     mode TEXT NOT NULL,
-     region TEXT NOT NULL,
-     rating_value REAL NOT NULL,
-     version INTEGER NOT NULL,
-     created_at INTEGER NOT NULL,
-     updated_at INTEGER NOT NULL,
-     PRIMARY KEY (player_id, game_id, season_id, pool_id, mode, region),
-     FOREIGN KEY (game_id, season_id, pool_id)
-       REFERENCES flarelobby_rating_seasons (game_id, season_id, pool_id)
-   )`,
-  `CREATE TABLE IF NOT EXISTS flarelobby_rating_matches (
-     match_id TEXT PRIMARY KEY,
-     result_id TEXT NOT NULL UNIQUE,
-     game_id TEXT NOT NULL,
-     season_id TEXT NOT NULL,
-     pool_id TEXT NOT NULL,
-     mode TEXT NOT NULL,
-     region TEXT NOT NULL,
-     player_a_id TEXT NOT NULL,
-     player_b_id TEXT NOT NULL,
-     result REAL NOT NULL CHECK (result IN (0, 0.5, 1)),
-     rating_a_before REAL NOT NULL,
-     rating_b_before REAL NOT NULL,
-     delta_a INTEGER NOT NULL,
-     delta_b INTEGER NOT NULL,
-     rating_a_after REAL NOT NULL,
-     rating_b_after REAL NOT NULL,
-     created_at INTEGER NOT NULL,
-     applied_at INTEGER NOT NULL,
-     FOREIGN KEY (game_id, season_id, pool_id)
-       REFERENCES flarelobby_rating_seasons (game_id, season_id, pool_id)
-   )`,
-  `CREATE TABLE IF NOT EXISTS flarelobby_rating_match_participants (
-     match_id TEXT NOT NULL,
-     slot TEXT NOT NULL CHECK (slot IN ('A', 'B')),
-     player_id TEXT NOT NULL,
-     score REAL NOT NULL CHECK (score IN (0, 0.5, 1)),
-     rating_before REAL NOT NULL,
-     delta INTEGER NOT NULL,
-     rating_after REAL NOT NULL,
-     version_before INTEGER NOT NULL,
-     version_after INTEGER NOT NULL,
-     PRIMARY KEY (match_id, slot),
-     UNIQUE (match_id, player_id),
-     FOREIGN KEY (match_id) REFERENCES flarelobby_rating_matches (match_id)
-   )`,
-  `CREATE INDEX IF NOT EXISTS idx_flarelobby_ratings_pool_player
-     ON flarelobby_ratings (game_id, season_id, pool_id, player_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_flarelobby_rating_matches_pool_time
-     ON flarelobby_rating_matches (
-       game_id, season_id, pool_id, applied_at DESC, match_id DESC
-     )`,
-  `CREATE INDEX IF NOT EXISTS idx_flarelobby_rating_matches_player_a_time
-     ON flarelobby_rating_matches (
-       game_id, season_id, pool_id, player_a_id,
-       applied_at DESC, match_id DESC
-     )`,
-  `CREATE INDEX IF NOT EXISTS idx_flarelobby_rating_matches_player_b_time
-     ON flarelobby_rating_matches (
-       game_id, season_id, pool_id, player_b_id,
-       applied_at DESC, match_id DESC
-     )`,
-  `CREATE TABLE IF NOT EXISTS flarelobby_team_rating_matches (
-     match_id TEXT PRIMARY KEY,
-     result_id TEXT NOT NULL UNIQUE,
-     game_id TEXT NOT NULL,
-     season_id TEXT NOT NULL,
-     pool_id TEXT NOT NULL,
-     mode TEXT NOT NULL,
-     region TEXT NOT NULL,
-     team_a_id TEXT NOT NULL,
-     team_b_id TEXT NOT NULL,
-     result REAL NOT NULL CHECK (result IN (0, 0.5, 1)),
-     created_at INTEGER NOT NULL,
-     applied_at INTEGER NOT NULL,
-     FOREIGN KEY (game_id, season_id, pool_id)
-       REFERENCES flarelobby_rating_seasons (game_id, season_id, pool_id)
-   )`,
-  `CREATE TABLE IF NOT EXISTS flarelobby_team_rating_match_participants (
-     match_id TEXT NOT NULL,
-     slot TEXT NOT NULL CHECK (slot IN ('A', 'B')),
-     player_id TEXT NOT NULL,
-     team_id TEXT NOT NULL,
-     score REAL NOT NULL CHECK (score IN (0, 0.5, 1)),
-     rating_before REAL NOT NULL,
-     delta INTEGER NOT NULL,
-     rating_after REAL NOT NULL,
-     version_before INTEGER NOT NULL,
-     version_after INTEGER NOT NULL,
-     PRIMARY KEY (match_id, player_id),
-     FOREIGN KEY (match_id)
-       REFERENCES flarelobby_team_rating_matches (match_id)
-   )`,
-  `CREATE INDEX IF NOT EXISTS idx_flarelobby_team_rating_matches_pool_time
-     ON flarelobby_team_rating_matches (
-       game_id, season_id, pool_id, applied_at DESC, match_id DESC
-     )`,
-  `CREATE INDEX IF NOT EXISTS idx_flarelobby_team_rating_match_participants_player
-     ON flarelobby_team_rating_match_participants (
-       player_id, match_id
-     )`,
-] as const);
-
-/**
- * 既存テーブルへの列追加です。`migrations/0005_rating_algorithm.sql` と
- * 同じ内容を Worker 実行時に冪等へ適用します。列が既に存在する場合は
- * 何もしません。
- */
-const RATING_SCHEMA_UPGRADES = Object.freeze([
-  {
-    table: "flarelobby_rating_seasons",
-    column: "algorithm",
-    statement:
-      "ALTER TABLE flarelobby_rating_seasons ADD COLUMN algorithm TEXT NOT NULL DEFAULT 'elo'",
-  },
-  {
-    table: "flarelobby_ratings",
-    column: "rating_deviation",
-    statement:
-      "ALTER TABLE flarelobby_ratings ADD COLUMN rating_deviation REAL",
-  },
-  {
-    table: "flarelobby_ratings",
-    column: "rating_volatility",
-    statement:
-      "ALTER TABLE flarelobby_ratings ADD COLUMN rating_volatility REAL",
-  },
-] as const);
-
 interface HistoryCursor {
   readonly appliedAt: number;
   readonly matchId: string;
-}
-
-const schemaInitialization = new WeakMap<D1Database, Promise<unknown>>();
-
-/** レーティング用の D1 テーブルを Worker 実行ごとに一度だけ作成します。 */
-export async function ensureRatingSchema(database: D1Database): Promise<void> {
-  const cached = schemaInitialization.get(database);
-  if (cached !== undefined) {
-    await cached;
-    return;
-  }
-
-  const initialization = (async () => {
-    await database.batch(
-      RATING_SCHEMA_STATEMENTS.map((statement) => database.prepare(statement)),
-    );
-    await applyRatingSchemaUpgrades(database);
-  })().catch(() => {
-    schemaInitialization.delete(database);
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  });
-  schemaInitialization.set(database, initialization);
-  await initialization;
-}
-
-/** 既存テーブルへ不足しているレーティング列を追加します。 */
-async function applyRatingSchemaUpgrades(database: D1Database): Promise<void> {
-  const tables = [
-    ...new Set(RATING_SCHEMA_UPGRADES.map((upgrade) => upgrade.table)),
-  ];
-  const existingColumns = new Map<string, Set<string>>();
-
-  for (const table of tables) {
-    const result = await database
-      .prepare(`PRAGMA table_info(${table})`)
-      .all<{ name: unknown }>();
-    existingColumns.set(
-      table,
-      new Set(result.results.map((row) => String(row["name"]))),
-    );
-  }
-
-  const statements = RATING_SCHEMA_UPGRADES.filter(
-    (upgrade) => !existingColumns.get(upgrade.table)?.has(upgrade.column),
-  ).map((upgrade) => database.prepare(upgrade.statement));
-
-  if (statements.length > 0) {
-    try {
-      await database.batch(statements);
-    } catch (error) {
-      // 同時実行では同じ列への ALTER TABLE ADD COLUMN が競合しうるため、
-      // duplicate column エラーだけは無視して列の存在確認へ進みます。
-      if (!isDuplicateColumnError(error)) {
-        throw error;
-      }
-    }
-  }
-
-  await assertUpgradeColumnsExist(database);
-}
-
-function isDuplicateColumnError(error: unknown): boolean {
-  return error instanceof Error && /duplicate column/i.test(error.message);
-}
-
-/** 必要な列がすべて存在することを再読込して確認します。 */
-async function assertUpgradeColumnsExist(database: D1Database): Promise<void> {
-  const tables = [
-    ...new Set(RATING_SCHEMA_UPGRADES.map((upgrade) => upgrade.table)),
-  ];
-  for (const table of tables) {
-    const required = RATING_SCHEMA_UPGRADES.filter(
-      (upgrade) => upgrade.table === table,
-    ).map((upgrade) => upgrade.column);
-    const result = await database
-      .prepare(`PRAGMA table_info(${table})`)
-      .all<{ name: unknown }>();
-    const columns = new Set(result.results.map((row) => String(row["name"])));
-
-    for (const column of required) {
-      if (!columns.has(column)) {
-        throw new Error(
-          `レーティングスキーマの列 ${table}.${column} を確認できませんでした。`,
-        );
-      }
-    }
-  }
 }
 
 /** 初回参照時に設定済み初期値を保存し、現在のレーティングを返します。 */
@@ -443,6 +207,24 @@ export async function getRating(
   const row = await readRatingRow(database, normalizedPool, normalizedPlayerId);
   if (row === null) throw new FlareLobbyError("CONNECTION_FAILED");
   return toRating(row);
+}
+
+/** キュー投入時の構成順で、全員のレートを同じ D1 batch から復元する。 */
+export async function getPartyRatings(
+  database: D1Database,
+  pool: MatchmakingPool,
+  memberIds: readonly string[],
+  configuration: RatingConfiguration = {},
+): Promise<readonly Rating[]> {
+  const normalizedPool = normalizePool(pool);
+  const ids = normalizePlayerIdList(memberIds, "memberIds");
+  const config = normalizeRatingConfiguration(configuration);
+  await ensureRatingSchema(database);
+  await ensureRatingRows(database, normalizedPool, ids, config);
+  const [, rows] = await readTeamRatingState(database, normalizedPool, ids);
+  if (!rows) throw new FlareLobbyError("CONNECTION_FAILED");
+  const byId = new Map(rows.map((row) => [row.playerId, row]));
+  return memberIds.map((id) => toRating(requireRatingRow(byId.get(id))));
 }
 
 /** `getRating()` の説明的な別名です。 */
@@ -507,29 +289,12 @@ export async function registerMatchResult(
 
     if (!season || !ratingA || !ratingB)
       throw new FlareLobbyError("CONNECTION_FAILED");
-    const engine = createRatingEngine(normalizedConfiguration);
-    const calculation: EloCalculation | Glicko2Calculation =
-      normalizedConfiguration.algorithm === "glicko-2"
-        ? (engine as Glicko2Engine).calculate({
-            ratingA: ratingA.value,
-            ratingB: ratingB.value,
-            result: normalizedInput.result,
-            deviationA:
-              ratingA.deviation ??
-              normalizedConfiguration.initialRatingDeviation,
-            deviationB:
-              ratingB.deviation ??
-              normalizedConfiguration.initialRatingDeviation,
-            volatilityA:
-              ratingA.volatility ?? normalizedConfiguration.volatility,
-            volatilityB:
-              ratingB.volatility ?? normalizedConfiguration.volatility,
-          })
-        : engine.calculate({
-            ratingA: ratingA.value,
-            ratingB: ratingB.value,
-            result: normalizedInput.result,
-          });
+    const calculation = calculateDuel(
+      normalizedConfiguration,
+      ratingA,
+      ratingB,
+      normalizedInput.result,
+    );
     const now = Date.now();
 
     try {
@@ -791,141 +556,11 @@ export async function registerTeamMatchResult(
     }
 
     if (!season || !ratings) throw new FlareLobbyError("CONNECTION_FAILED");
-    const ratingByPlayer = new Map(ratings.map((row) => [row.playerId, row]));
-    const teamAverage = (playerIds: readonly string[]): number =>
-      playerIds.reduce(
-        (sum, playerId) => sum + (ratingByPlayer.get(playerId)?.value ?? 0),
-        0,
-      ) / playerIds.length;
-    const teamAAverage = teamAverage(normalizedInput.playerAIds);
-    const teamBAverage = teamAverage(normalizedInput.playerBIds);
-
-    const engine = createRatingEngine(normalizedConfiguration);
-    const isGlicko = normalizedConfiguration.algorithm === "glicko-2";
-    const deviationOf = (row: RatingRow): number =>
-      row.deviation ?? normalizedConfiguration.initialRatingDeviation;
-    const volatilityOf = (row: RatingRow): number =>
-      row.volatility ?? normalizedConfiguration.volatility;
-    const teamAverageOf = (
-      playerIds: readonly string[],
-      read: (row: RatingRow) => number,
-    ): number =>
-      playerIds.reduce(
-        (sum, playerId) =>
-          sum + read(requireRatingRow(ratingByPlayer.get(playerId))),
-        0,
-      ) / playerIds.length;
-    const teamAAverageDeviation = teamAverageOf(
-      normalizedInput.playerAIds,
-      deviationOf,
+    const participants = calculateTeamParticipants(
+      normalizedConfiguration,
+      ratings,
+      normalizedInput,
     );
-    const teamBAverageDeviation = teamAverageOf(
-      normalizedInput.playerBIds,
-      deviationOf,
-    );
-    const teamAAverageVolatility = teamAverageOf(
-      normalizedInput.playerAIds,
-      volatilityOf,
-    );
-    const teamBAverageVolatility = teamAverageOf(
-      normalizedInput.playerBIds,
-      volatilityOf,
-    );
-
-    /**
-     * 構成員 1 人の更新を計算します。Glicko-2 では相手チームの平均レートを
-     * 平均 RD・平均ボラティリティの仮想対戦相手として扱います。
-     */
-    const calculateMember = (
-      ratingBefore: number,
-      deviationBefore: number,
-      volatilityBefore: number,
-      opponentAverage: number,
-      opponentAverageDeviation: number,
-      opponentAverageVolatility: number,
-      score: RatingResult,
-    ): {
-      delta: number;
-      updatedDeviation: number | null;
-      updatedVolatility: number | null;
-    } => {
-      if (!isGlicko) {
-        return {
-          delta: engine.calculate({
-            ratingA: ratingBefore,
-            ratingB: opponentAverage,
-            result: score,
-          }).deltaA,
-          updatedDeviation: null,
-          updatedVolatility: null,
-        };
-      }
-
-      const calculation = (engine as Glicko2Engine).calculate({
-        ratingA: ratingBefore,
-        ratingB: opponentAverage,
-        result: score,
-        deviationA: deviationBefore,
-        deviationB: opponentAverageDeviation,
-        volatilityA: volatilityBefore,
-        volatilityB: opponentAverageVolatility,
-      });
-
-      return {
-        delta: calculation.deltaA,
-        updatedDeviation: calculation.updatedDeviationA,
-        updatedVolatility: calculation.updatedVolatilityA,
-      };
-    };
-
-    const participants = [
-      ...normalizedInput.playerAIds.map((playerId) => {
-        const rating = requireRatingRow(ratingByPlayer.get(playerId));
-        const update = calculateMember(
-          rating.value,
-          deviationOf(rating),
-          volatilityOf(rating),
-          teamBAverage,
-          teamBAverageDeviation,
-          teamBAverageVolatility,
-          normalizedInput.result,
-        );
-        return {
-          slot: "A" as const,
-          playerId,
-          teamId: normalizedInput.teamAId,
-          score: normalizedInput.result,
-          ratingBefore: rating.value,
-          versionBefore: rating.version,
-          delta: update.delta,
-          updatedDeviation: update.updatedDeviation,
-          updatedVolatility: update.updatedVolatility,
-        };
-      }),
-      ...normalizedInput.playerBIds.map((playerId) => {
-        const rating = requireRatingRow(ratingByPlayer.get(playerId));
-        const update = calculateMember(
-          rating.value,
-          deviationOf(rating),
-          volatilityOf(rating),
-          teamAAverage,
-          teamAAverageDeviation,
-          teamAAverageVolatility,
-          toRatingResult(1 - normalizedInput.result),
-        );
-        return {
-          slot: "B" as const,
-          playerId,
-          teamId: normalizedInput.teamBId,
-          score: toRatingResult(1 - normalizedInput.result),
-          ratingBefore: rating.value,
-          versionBefore: rating.version,
-          delta: update.delta,
-          updatedDeviation: update.updatedDeviation,
-          updatedVolatility: update.updatedVolatility,
-        };
-      }),
-    ];
     const now = Date.now();
 
     try {
@@ -1347,25 +982,6 @@ function hasOwn(configuration: Record<string, unknown>, key: string): boolean {
   }
 
   return true;
-}
-
-/** 正規化済み設定からレーティングエンジンを構築します。 */
-function createRatingEngine(
-  configuration: Required<RatingConfiguration>,
-): EloEngine | Glicko2Engine {
-  if (configuration.algorithm === "glicko-2") {
-    return glicko2({
-      initialRating: configuration.initialRating,
-      initialRatingDeviation: configuration.initialRatingDeviation,
-      tau: configuration.tau,
-      volatility: configuration.volatility,
-    });
-  }
-
-  return elo({
-    initialRating: configuration.initialRating,
-    kFactor: configuration.kFactor,
-  });
 }
 
 function normalizeMatchResultInput(

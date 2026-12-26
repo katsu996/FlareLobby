@@ -6,6 +6,7 @@ import {
   createMatchmakingRoomId,
   createMatchmakingPoolKey,
   MatchPoolDurableObject,
+  registerMatchResult,
   registerTeamMatchResult,
 } from "../src/index.js";
 import type { MatchmakingPool, RoomSnapshot } from "@flarelobby/core";
@@ -80,6 +81,35 @@ async function createTestParty(prefix: string): Promise<PartyUnderTest> {
 }
 
 describe("パーティー単位のマッチング統合", () => {
+  it("一括取得した D1 の異なるレートを構成員順に凍結し、申告値でなく平均を使う", async () => {
+    const pool = createPartyPool();
+    const stub = env.FLARE_LOBBY_MATCH_POOLS.getByName(
+      createMatchmakingPoolKey(pool),
+    ) as unknown as MatchPoolDurableObject;
+    await stub.initialize({ pool });
+    const party = await createTestParty("ratings");
+    const [leader, member] = party.memberPlayerIds;
+    await registerMatchResult(env.FLARE_LOBBY_DB, pool, {
+      matchId: crypto.randomUUID(),
+      resultId: crypto.randomUUID(),
+      playerAId: member,
+      playerBId: crypto.randomUUID(),
+      result: 1,
+    });
+    const ticket = await stub.createTicket({
+      gatewayPrincipal: await createGatewayPrincipal(leader),
+      requestId: crypto.randomUUID(),
+      rating: 0,
+      ratingConfiguration: {},
+      party: { partyId: party.partyId },
+    });
+    expect(ticket.players).toEqual([
+      { id: leader, ratingValue: 1500 },
+      { id: member, ratingValue: 1512 },
+    ]);
+    expect(ticket.rating.value).toBe(1506);
+  });
+
   it("2 対 2 のパーティーを成立させ、構成員全員を同一チームへ割り当てる", async () => {
     const pool = createPartyPool();
     const poolStub = env.FLARE_LOBBY_MATCH_POOLS.getByName(
