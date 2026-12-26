@@ -314,6 +314,7 @@ export class TicketPersistence {
           region,
           search_policy_json AS searchPolicyJson,
           match_room_json AS matchRoomJson,
+          continue_search_at AS continueSearchAt,
           revision,
           max_party_size AS maxPartySize,
           team_size AS teamSize
@@ -458,24 +459,21 @@ export class TicketPersistence {
     }
   }
 
-  public toSearchTicket(row: TicketRow): MatchmakingSearchTicket {
-    const pool = this.readPoolRow();
-
-    if (
-      pool === undefined ||
-      row.poolId !== pool.poolId ||
-      row.queuedAt === null
-    ) {
+  public toSearchTicket(
+    row: TicketRow,
+    pool: MatchmakingSearchTicket["pool"],
+  ): MatchmakingSearchTicket {
+    if (row.poolId !== pool.id || row.queuedAt === null) {
       throw new FlareLobbyError("CONNECTION_FAILED");
     }
 
     return {
       id: row.ticketId,
-      pool: toPool(pool),
+      pool,
       player: { id: row.playerId },
       rating: {
         playerId: row.playerId,
-        poolId: pool.poolId,
+        poolId: pool.id,
         value: row.ratingValue,
       },
       ...(row.membersJson === null
@@ -526,8 +524,9 @@ export class TicketPersistence {
           pool_revision,
           waiting_count,
           active_count,
+          search_width,
           occurred_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING event_id AS sequence`,
         ticketId,
         type,
@@ -535,6 +534,7 @@ export class TicketPersistence {
         pool.revision,
         progress.waitingCount,
         progress.activeCount,
+        searchWidth,
         occurredAt,
       )
       .one().sequence;
@@ -567,20 +567,7 @@ export class TicketPersistence {
   }
 
   private notifyTicketEvent(event: MatchmakingTicketEvent): void {
-    const message = JSON.stringify({
-      protocolVersion: PROTOCOL_VERSION,
-      kind: "event",
-      event: "matchmaking.ticket",
-      revision: event.poolRevision,
-      payload: {
-        ticket: event.ticket,
-        waitingCount: event.waitingCount,
-        activeCount: event.activeCount,
-        sequence: event.sequence,
-        occurredAt: event.occurredAt,
-        searchWidth: event.searchWidth,
-      },
-    });
+    const message = serializeTicketEvent(event);
 
     for (const webSocket of this.ctx.getWebSockets(
       ticketEventTag(event.ticketId),
@@ -601,6 +588,7 @@ export class TicketPersistence {
     ticketId: string,
     afterSequence: number,
   ): readonly MatchmakingTicketEvent[] {
+    let legacyPolicy: NormalizedMatchmakingSearchPolicy | undefined;
     return this.ctx.storage.sql
       .exec<EventRow>(
         `SELECT
@@ -611,6 +599,7 @@ export class TicketPersistence {
           ticket_json AS ticketJson,
           waiting_count AS waitingCount,
           active_count AS activeCount,
+          search_width AS searchWidth,
           occurred_at AS occurredAt
          FROM flarelobby_matchmaking_events
          WHERE ticket_id = ? AND event_id > ?
@@ -619,23 +608,21 @@ export class TicketPersistence {
         afterSequence,
       )
       .toArray()
-      .map((row) =>
-        deepFreeze({
-          ...(() => {
-            const ticket = parseStoredTicketResult(row.ticketJson);
-            const pool = this.readPoolRow();
-            if (pool === undefined) {
-              throw new FlareLobbyError("CONNECTION_FAILED");
-            }
-            return {
-              ticket,
-              searchWidth: getTicketSearchWidth(
-                ticket,
-                parseSearchPolicy(pool.searchPolicyJson),
-                Date.parse(row.occurredAt),
-              ),
-            };
-          })(),
+      .map((row) => {
+        const ticket = parseStoredTicketResult(row.ticketJson);
+        // v5 以前の行だけは発生時の設定が残っていないため従来の計算で補う。
+        const searchWidth =
+          row.searchWidth ??
+          getTicketSearchWidth(
+            ticket,
+            (legacyPolicy ??= parseSearchPolicy(
+              this.requirePool().searchPolicyJson,
+            )),
+            Date.parse(row.occurredAt),
+          );
+        return deepFreeze({
+          ticket,
+          searchWidth,
           sequence: row.sequence,
           poolRevision: row.poolRevision,
           type: row.type,
@@ -643,8 +630,8 @@ export class TicketPersistence {
           waitingCount: row.waitingCount,
           activeCount: row.activeCount,
           occurredAt: row.occurredAt,
-        }),
-      );
+        });
+      });
   }
 
   public readProcessedCommand(
@@ -710,20 +697,22 @@ export function sendTicketEvent(
   webSocket: WebSocket,
   event: MatchmakingTicketEvent,
 ): void {
-  webSocket.send(
-    JSON.stringify({
-      protocolVersion: PROTOCOL_VERSION,
-      kind: "event",
-      event: "matchmaking.ticket",
-      revision: event.poolRevision,
-      payload: {
-        ticket: event.ticket,
-        waitingCount: event.waitingCount,
-        activeCount: event.activeCount,
-        sequence: event.sequence,
-        occurredAt: event.occurredAt,
-        searchWidth: event.searchWidth,
-      },
-    }),
-  );
+  webSocket.send(serializeTicketEvent(event));
+}
+
+function serializeTicketEvent(event: MatchmakingTicketEvent): string {
+  return JSON.stringify({
+    protocolVersion: PROTOCOL_VERSION,
+    kind: "event",
+    event: "matchmaking.ticket",
+    revision: event.poolRevision,
+    payload: {
+      ticket: event.ticket,
+      waitingCount: event.waitingCount,
+      activeCount: event.activeCount,
+      sequence: event.sequence,
+      occurredAt: event.occurredAt,
+      searchWidth: event.searchWidth,
+    },
+  });
 }

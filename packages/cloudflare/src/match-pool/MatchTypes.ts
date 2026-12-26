@@ -288,6 +288,7 @@ export interface PoolRow extends Record<string, SqlStorageValue> {
   region: string;
   searchPolicyJson: string;
   matchRoomJson: string;
+  continueSearchAt: number | null;
   revision: number;
   maxPartySize: number;
   teamSize: number;
@@ -335,6 +336,7 @@ export interface EventRow extends Record<string, SqlStorageValue> {
   ticketId: string;
   type: MatchmakingTicketStatus;
   ticketJson: string;
+  searchWidth: number | null;
   waitingCount: number;
   activeCount: number;
   occurredAt: string;

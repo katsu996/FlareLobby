@@ -654,6 +654,71 @@ describe("Match Pool Durable Object", () => {
     await expect(stub.getNextAlarm()).resolves.toBeNull();
   });
 
+  it("最終段階で探索上限に達した場合も次回 Alarm で残りの組を成立させる", async () => {
+    const { stub } = await createInitializedPool();
+    const expiresAt = Date.now() + 90_000;
+    for (const rating of [1200, 1300, 1400, 1500]) {
+      const principal = await createGatewayPrincipal(crypto.randomUUID());
+      await stub.createTicket(
+        createTicketOptions(principal, { rating, expiresAt }),
+      );
+    }
+    await runInDurableObject(stub, async (instance, state) => {
+      await instance.configureSearchPolicy({ maxMatchesPerSearch: 1 });
+      state.storage.sql.exec(
+        "UPDATE flarelobby_matchmaking_tickets SET queued_at = ?",
+        new Date(Date.now() - 61_000).toISOString(),
+      );
+      await instance.alarm();
+      expect((await instance.getSnapshot())?.waitingCount).toBe(2);
+      expect(await instance.getNextAlarm()).toBeLessThan(expiresAt);
+      await instance.alarm();
+      expect((await instance.getSnapshot())?.waitingCount).toBe(0);
+      expect(await instance.getNextAlarm()).toBeNull();
+    });
+  });
+
+  it("v5 の待機チケットとイベントを維持したまま v6 に移行し、再起動できる", async () => {
+    const { stub } = await createInitializedPool();
+    const principal = await createGatewayPrincipal(crypto.randomUUID());
+    const ticket = await stub.createTicket(createTicketOptions(principal));
+    const query = { gatewayPrincipal: principal, ticketId: ticket.id };
+    const events = await stub.getTicketEvents(query);
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec(`
+        ALTER TABLE flarelobby_matchmaking_events DROP COLUMN search_width;
+        ALTER TABLE flarelobby_matchmaking_pools DROP COLUMN continue_search_at;
+        DELETE FROM flarelobby_matchmaking_schema_migrations WHERE version = 6;
+      `);
+    });
+    await evictDurableObject(stub);
+    expect(await stub.getTicketEvents(query)).toEqual(events);
+    expect((await stub.getSnapshot())?.waitingCount).toBe(1);
+    await evictDurableObject(stub);
+    expect(await stub.getTicketEvents(query)).toEqual(events);
+  });
+
+  it("検索設定を変更しても過去イベントの検索幅を維持し、旧行も読める", async () => {
+    const { stub } = await createInitializedPool();
+    const principal = await createGatewayPrincipal(crypto.randomUUID());
+    const ticket = await stub.createTicket(createTicketOptions(principal));
+    const query = { gatewayPrincipal: principal, ticketId: ticket.id };
+    const events = await stub.getTicketEvents(query);
+    await stub.configureSearchPolicy({
+      stages: [{ afterMs: 0, maxRatingDifference: 200 }],
+    });
+    await evictDurableObject(stub);
+    expect(await stub.getTicketEvents(query)).toEqual(events);
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec(
+        "UPDATE flarelobby_matchmaking_events SET search_width = NULL WHERE type = 'creating'",
+      );
+    });
+    expect(
+      (await stub.getTicketEvents(query)).map((event) => event.searchWidth),
+    ).toEqual([200, 75]);
+  });
+
   it("プール設定を永続化し、設定変更時に検索を再実行する", async () => {
     const pool = createPool();
     const policy: MatchmakingSearchPolicy = {

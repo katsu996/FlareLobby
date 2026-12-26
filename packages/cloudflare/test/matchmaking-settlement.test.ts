@@ -296,8 +296,14 @@ async function createTestParty(prefix: string): Promise<PartyUnderTest> {
 }
 
 describe("Matchmaking match settlement", () => {
-  it("2 チケットから 1 Room を作成し、両チケットへ同じ成立結果を返す", async () => {
-    const { pool, stub } = await createInitializedPool();
+  it("2 チケットから設定を引き継いだ 1 Room を作成し、両チケットへ同じ成立結果を返す", async () => {
+    const matchRoom = {
+      settings: { map: "forest" },
+      metadata: { playlist: "ranked" },
+    };
+    const { pool, stub } = await createInitializedPool(createPool(), {
+      matchRoom,
+    });
     const firstPrincipal = await createGatewayPrincipal(
       `principal-${crypto.randomUUID()}`,
     );
@@ -331,6 +337,7 @@ describe("Matchmaking match settlement", () => {
       currentSecond.result.candidate.ticketIds,
     );
     expect(currentFirst.result.room.pool).toEqual(pool);
+    expect(currentFirst.result.room).toMatchObject(matchRoom);
 
     const intent = await stub.getMatchIntent(currentFirst.result.matchId);
     expect(intent).toMatchObject({
@@ -343,6 +350,7 @@ describe("Matchmaking match settlement", () => {
       currentFirst.result.room.id,
     ).getSnapshot();
     expect(roomSnapshot?.room).toMatchObject({
+      ...matchRoom,
       kind: "match",
       id: currentFirst.result.room.id,
       matchId: currentFirst.result.matchId,

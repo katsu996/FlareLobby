@@ -27,8 +27,9 @@ export class MatchSearch {
       policy.maxTicketsPerSearch,
       nowMs,
     );
+    const searchPool = toPool(pool);
     const candidates = selectMatchCandidates(
-      rows.map((row) => this.store.toSearchTicket(row)),
+      rows.map((row) => this.store.toSearchTicket(row, searchPool)),
       { now: nowMs, policy },
     );
 
@@ -37,6 +38,21 @@ export class MatchSearch {
           this.reserveCandidateRows(candidate, nowMs),
         )
       : candidates;
+    // 上限到達時だけ追加探索を予約。成立がなければ再予約せず、DO 再生成後も継続できる。
+    if (reserve) {
+      const next =
+        selected.length === policy.maxMatchesPerSearch &&
+        this.store.readProgress().waitingCount >= 2
+          ? nowMs + 1
+          : null;
+      if (pool.continueSearchAt !== next) {
+        this.ctx.storage.sql.exec(
+          "UPDATE flarelobby_matchmaking_pools SET continue_search_at = ? WHERE singleton_id = 1",
+          next,
+        );
+        pool.continueSearchAt = next;
+      }
+    }
     return this.createSearchResult(pool, policy, nowMs, selected, rows.length);
   }
 
@@ -51,7 +67,11 @@ export class MatchSearch {
     candidates: readonly MatchmakingCandidateEvaluation[],
     inspectedTicketCount: number,
   ): MatchmakingSearchResult {
-    const nextSearchAt = this.getNextSearchAtForWaitingTickets(nowMs, policy);
+    const nextSearchAt = this.getNextSearchAtForWaitingTickets(
+      nowMs,
+      policy,
+      pool.continueSearchAt,
+    );
 
     return deepFreeze({
       pool: toPool(pool),
@@ -67,12 +87,13 @@ export class MatchSearch {
   private getNextSearchAtForWaitingTickets(
     nowMs: number,
     policy: NormalizedMatchmakingSearchPolicy,
+    continueSearchAt: number | null,
   ): number | null {
     const rows = this.store.readWaitingTicketRows(
       policy.maxTicketsPerSearch,
       nowMs,
     );
-    let nextSearchAt: number | null = null;
+    let nextSearchAt = rows.length >= 2 ? continueSearchAt : null;
 
     for (const row of rows) {
       if (row.queuedAt === null) {
@@ -151,6 +172,7 @@ export class MatchSearch {
         : this.getNextSearchAtForWaitingTickets(
             Date.now(),
             parseSearchPolicy(pool.searchPolicyJson),
+            pool.continueSearchAt,
           );
     const nextMatchAttemptAt = this.ctx.storage.sql
       .exec<{ nextAttemptAt: number | null }>(
