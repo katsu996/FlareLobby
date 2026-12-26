@@ -1,3 +1,20 @@
+import {
+  PartyPersistence,
+  migratePartySchema,
+  parseReplayLeaveResult,
+  parseReplayDissolveResult,
+} from "./party/PartyPersistence.js";
+import {
+  normalizeCreation,
+  normalizeInvite,
+  normalizeInviteAcceptance,
+  normalizeOptionalRequestIdOperation,
+  normalizeLeadershipTransfer,
+  normalizeNonNegativeSafeInteger,
+  parseAfterQueryValue,
+  isNonEmptyString,
+} from "./party/PartyInput.js";
+export { DEFAULT_PARTY_MAX_SIZE } from "./party/PartyInput.js";
 import { DurableObject } from "cloudflare:workers";
 
 import { FlareLobbyError } from "@flarelobby/core";
@@ -16,9 +33,6 @@ import {
 } from "./security.js";
 import type { GatewayPrincipalEnvelope } from "./security.js";
 import { hasWebSocketProtocol } from "./room.js";
-
-/** パーティーの既定定員です。リーダーを含めます。 */
-export const DEFAULT_PARTY_MAX_SIZE = 5;
 
 /** 招待トークンの既定有効期間（ミリ秒）です。 */
 export const DEFAULT_PARTY_INVITE_TTL_MS = 10 * 60 * 1_000;
@@ -128,47 +142,6 @@ export interface PartyQueueStartResult {
   readonly partyRevision: Revision;
 }
 
-interface StateRow extends Record<string, SqlStorageValue> {
-  partyId: string;
-  revision: number;
-  maxPartySize: number;
-  queuedTicketId: string | null;
-  queuedPoolKey: string | null;
-  createdAt: number;
-  updatedAt: number;
-}
-
-interface MemberRow extends Record<string, SqlStorageValue> {
-  playerId: string;
-  role: PartyMemberRole;
-  joinedAt: string;
-}
-
-interface InviteRow extends Record<string, SqlStorageValue> {
-  playerId: string;
-  token: string;
-  expiresAtMs: number;
-  usedAtMs: number | null;
-  createdAt: number;
-}
-
-interface EventRow extends Record<string, SqlStorageValue> {
-  sequence: number;
-  type: PartyEvent["type"];
-  snapshotJson: string;
-  partyRevision: number;
-  occurredAt: string;
-}
-
-interface ProcessedCommandRow extends Record<string, SqlStorageValue> {
-  requestId: string;
-  command: string;
-  playerId: string;
-  payloadJson: string;
-  resultJson: string;
-  createdAt: number;
-}
-
 /** Match Pool チケットのキャンセルに必要な最小のスタブ契約です。 */
 interface MatchPoolCancellationStub {
   cancelTicket(options: {
@@ -185,12 +158,22 @@ interface MatchPoolCancellationStub {
  * `requestId` 再生セマンティクスを Match Pool と同じ規則で持ちます。
  */
 export class PartyDurableObject extends DurableObject<Env> {
+  private readonly store: PartyPersistence;
   public constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.store = new PartyPersistence(ctx.storage.sql, this.partyName);
     this.ctx.blockConcurrencyWhile(async () => {
-      this.ctx.storage.transactionSync(() =>
-        migratePartySchema(this.ctx.storage.sql),
-      );
+      this.ctx.storage.transactionSync(() => {
+        migratePartySchema(this.ctx.storage.sql);
+        this.store.purgeCommands(Date.now());
+      });
+      const expiry = this.store.nextCommandExpiry();
+      if (
+        expiry !== null &&
+        expiry < ((await this.ctx.storage.getAlarm()) ?? Infinity)
+      ) {
+        await this.ctx.storage.setAlarm(expiry);
+      }
     });
   }
 
@@ -217,7 +200,7 @@ export class PartyDurableObject extends DurableObject<Env> {
   ): Promise<PartySnapshot> {
     const normalized = normalizeCreation(options);
 
-    const replayed = this.readProcessedCommand(
+    const replayed = this.store.readProcessedCommand(
       "party.create",
       principal,
       normalized,
@@ -226,7 +209,7 @@ export class PartyDurableObject extends DurableObject<Env> {
       return JSON.parse(replayed.resultJson) as PartySnapshot;
     }
 
-    if (this.readStateRow() !== undefined) {
+    if (this.store.readStateRow() !== undefined) {
       throw new FlareLobbyError("CONFLICT", {
         message: "この識別子のパーティーは既に存在します。",
       });
@@ -253,9 +236,9 @@ export class PartyDurableObject extends DurableObject<Env> {
       new Date(now).toISOString(),
     );
 
-    const snapshot = this.requireSnapshot();
+    const snapshot = this.store.requireSnapshot();
     this.appendEvent("created", now);
-    this.recordProcessedCommand({
+    this.store.recordProcessedCommand({
       requestId: normalized.requestId,
       command: "party.create",
       playerId: principal.playerId,
@@ -272,7 +255,7 @@ export class PartyDurableObject extends DurableObject<Env> {
     const principal = await requireGatewayPrincipal(options, this.env);
     const normalized = normalizeInvite(options);
 
-    const replayed = this.readProcessedCommand(
+    const replayed = this.store.readProcessedCommand(
       "party.invite",
       principal,
       normalized,
@@ -283,9 +266,9 @@ export class PartyDurableObject extends DurableObject<Env> {
 
     this.requireLeader(principal.playerId);
     if (
-      this.readMemberRows().some(
-        (row) => row.playerId === normalized.invitedPlayerId,
-      )
+      this.store
+        .readMemberRows()
+        .some((row) => row.playerId === normalized.invitedPlayerId)
     ) {
       throw new FlareLobbyError("CONFLICT", {
         message: "既にメンバーである主体へ招待を発行できません。",
@@ -293,9 +276,11 @@ export class PartyDurableObject extends DurableObject<Env> {
     }
 
     // 未使用かつ期限内の招待は上書きせず再利用します (ADR-0005)。
-    const existingInvite = this.readActiveInvite(normalized.invitedPlayerId);
+    const existingInvite = this.store.readActiveInvite(
+      normalized.invitedPlayerId,
+    );
     if (existingInvite !== null) {
-      this.recordProcessedCommand({
+      this.store.recordProcessedCommand({
         requestId: normalized.requestId,
         command: "party.invite",
         playerId: principal.playerId,
@@ -303,6 +288,7 @@ export class PartyDurableObject extends DurableObject<Env> {
         resultJson: JSON.stringify(existingInvite),
         createdAt: Date.now(),
       });
+      await this.synchronizeAlarm();
       return existingInvite;
     }
 
@@ -326,9 +312,9 @@ export class PartyDurableObject extends DurableObject<Env> {
       expiresAtMs,
       now,
     );
-    this.bumpRevision(now);
+    this.store.bumpRevision(now);
     this.appendEvent("invite_created", now);
-    this.recordProcessedCommand({
+    this.store.recordProcessedCommand({
       requestId: normalized.requestId,
       command: "party.invite",
       playerId: principal.playerId,
@@ -356,7 +342,7 @@ export class PartyDurableObject extends DurableObject<Env> {
   ): Promise<PartySnapshot> {
     const normalized = normalizeInviteAcceptance(options);
 
-    const replayed = this.readProcessedCommand(
+    const replayed = this.store.readProcessedCommand(
       "party.accept",
       principal,
       normalized,
@@ -365,14 +351,14 @@ export class PartyDurableObject extends DurableObject<Env> {
       return JSON.parse(replayed.resultJson) as PartySnapshot;
     }
 
-    const state = this.requireState();
+    const state = this.store.requireState();
     if (state.queuedTicketId !== null) {
       throw new FlareLobbyError("CONFLICT", {
         message: "マッチング待機中のパーティーへ参加できません。",
       });
     }
 
-    const invite = this.readInviteByToken(normalized.token);
+    const invite = this.store.readInviteByToken(normalized.token);
     if (
       invite === undefined ||
       invite.usedAtMs !== null ||
@@ -384,7 +370,7 @@ export class PartyDurableObject extends DurableObject<Env> {
       });
     }
 
-    const memberRows = this.readMemberRows();
+    const memberRows = this.store.readMemberRows();
     if (memberRows.some((row) => row.playerId === principal.playerId)) {
       throw new FlareLobbyError("CONFLICT", {
         message: "既にこのパーティーのメンバーです。",
@@ -414,10 +400,10 @@ export class PartyDurableObject extends DurableObject<Env> {
       principal.playerId,
       new Date(now).toISOString(),
     );
-    this.bumpRevision(now);
-    const snapshot = this.requireSnapshot();
+    this.store.bumpRevision(now);
+    const snapshot = this.store.requireSnapshot();
     this.appendEvent("member_joined", now);
-    this.recordProcessedCommand({
+    this.store.recordProcessedCommand({
       requestId: normalized.requestId,
       command: "party.accept",
       playerId: principal.playerId,
@@ -442,7 +428,7 @@ export class PartyDurableObject extends DurableObject<Env> {
     const principal = await requireGatewayPrincipal(options, this.env);
     const normalized = normalizeOptionalRequestIdOperation(options);
 
-    const replayed = this.readProcessedCommand(
+    const replayed = this.store.readProcessedCommand(
       "party.leave",
       principal,
       normalized,
@@ -451,7 +437,7 @@ export class PartyDurableObject extends DurableObject<Env> {
       return parseReplayLeaveResult(replayed.resultJson);
     }
 
-    const state = this.requireState();
+    const state = this.store.requireState();
     if (state.queuedTicketId !== null) {
       throw new FlareLobbyError("CONFLICT", {
         message:
@@ -459,7 +445,7 @@ export class PartyDurableObject extends DurableObject<Env> {
       });
     }
 
-    const memberRows = this.readMemberRows();
+    const memberRows = this.store.readMemberRows();
     if (!memberRows.some((row) => row.playerId === principal.playerId)) {
       throw new FlareLobbyError("CONFLICT", {
         message: "このパーティーのメンバーではありません。",
@@ -478,7 +464,7 @@ export class PartyDurableObject extends DurableObject<Env> {
       if (wasLeader) {
         // リーダーの自発的退出では解散せず、最古参メンバーへ権限を移譲します
         // (ADR-0005)。readMemberRows() は参加時刻の昇順で返します。
-        const nextLeader = this.readMemberRows()[0];
+        const nextLeader = this.store.readMemberRows()[0];
         if (nextLeader !== undefined) {
           this.ctx.storage.sql.exec(
             `UPDATE flarelobby_party_members SET role = 'leader'
@@ -489,12 +475,12 @@ export class PartyDurableObject extends DurableObject<Env> {
         }
       }
       const now = Date.now();
-      this.bumpRevision(now);
+      this.store.bumpRevision(now);
       this.appendEvent("member_left", now);
     }
-    const result = remaining < 2 ? null : this.requireSnapshot();
+    const result = remaining < 2 ? null : this.store.requireSnapshot();
     if (normalized.requestId !== null) {
-      this.recordProcessedCommand({
+      this.store.recordProcessedCommand({
         requestId: normalized.requestId,
         command: "party.leave",
         playerId: leavingPlayerId,
@@ -514,7 +500,7 @@ export class PartyDurableObject extends DurableObject<Env> {
     const principal = await requireGatewayPrincipal(options, this.env);
     const normalized = normalizeLeadershipTransfer(options);
 
-    const replayed = this.readProcessedCommand(
+    const replayed = this.store.readProcessedCommand(
       "party.transfer",
       principal,
       normalized,
@@ -524,13 +510,13 @@ export class PartyDurableObject extends DurableObject<Env> {
     }
 
     this.requireLeader(principal.playerId);
-    if (this.requireState().queuedTicketId !== null)
+    if (this.store.requireState().queuedTicketId !== null)
       throw new FlareLobbyError("CONFLICT", {
         message: "待機中はリーダーを移譲できません。",
       });
-    const target = this.readMemberRows().find(
-      (row) => row.playerId === normalized.targetPlayerId,
-    );
+    const target = this.store
+      .readMemberRows()
+      .find((row) => row.playerId === normalized.targetPlayerId);
     if (target === undefined || target.role === "leader") {
       throw new FlareLobbyError("INVALID_PAYLOAD", {
         message: "移譲先はリーダー以外のメンバーで指定してください。",
@@ -549,10 +535,10 @@ export class PartyDurableObject extends DurableObject<Env> {
       this.partyName,
       normalized.targetPlayerId,
     );
-    this.bumpRevision(now);
-    const snapshot = this.requireSnapshot();
+    this.store.bumpRevision(now);
+    const snapshot = this.store.requireSnapshot();
     this.appendEvent("leader_transferred", now);
-    this.recordProcessedCommand({
+    this.store.recordProcessedCommand({
       requestId: normalized.requestId,
       command: "party.transfer",
       playerId: principal.playerId,
@@ -576,7 +562,7 @@ export class PartyDurableObject extends DurableObject<Env> {
     const principal = await requireGatewayPrincipal(options, this.env);
     const normalized = normalizeOptionalRequestIdOperation(options);
 
-    const replayed = this.readProcessedCommand(
+    const replayed = this.store.readProcessedCommand(
       "party.dissolve",
       principal,
       normalized,
@@ -586,7 +572,7 @@ export class PartyDurableObject extends DurableObject<Env> {
     }
 
     this.requireLeader(principal.playerId);
-    const state = this.requireState();
+    const state = this.store.requireState();
 
     if (state.queuedTicketId !== null && state.queuedPoolKey !== null) {
       const poolStub = this.env.FLARE_LOBBY_MATCH_POOLS.getByName(
@@ -598,7 +584,7 @@ export class PartyDurableObject extends DurableObject<Env> {
         ticketId: state.queuedTicketId,
       });
       this.requireLeader(principal.playerId);
-      const queued = this.requireState().queuedTicketId;
+      const queued = this.store.requireState().queuedTicketId;
       if (queued !== null && queued !== state.queuedTicketId)
         throw new FlareLobbyError("CONFLICT");
     }
@@ -606,7 +592,7 @@ export class PartyDurableObject extends DurableObject<Env> {
     const snapshot = this.dissolveInternal();
 
     if (normalized.requestId !== null) {
-      this.recordProcessedCommand({
+      this.store.recordProcessedCommand({
         requestId: normalized.requestId,
         command: "party.dissolve",
         playerId: principal.playerId,
@@ -624,13 +610,13 @@ export class PartyDurableObject extends DurableObject<Env> {
     readonly gatewayPrincipal: GatewayPrincipalEnvelope;
   }): Promise<PartySnapshot | null> {
     const principal = await requireGatewayPrincipal(options, this.env);
-    if (this.readStateRow() === undefined) {
+    if (this.store.readStateRow() === undefined) {
       return null;
     }
     if (!this.isMember(principal.playerId)) {
       throw new FlareLobbyError("FORBIDDEN");
     }
-    return this.requireSnapshot();
+    return this.store.requireSnapshot();
   }
 
   /** イベント履歴を返します。メンバー全員が自分の主体で取得できます。 */
@@ -649,7 +635,7 @@ export class PartyDurableObject extends DurableObject<Env> {
             options.afterSequence,
             "afterSequence",
           );
-    return this.readEvents(afterSequence);
+    return this.store.readEvents(afterSequence);
   }
 
   /**
@@ -669,7 +655,7 @@ export class PartyDurableObject extends DurableObject<Env> {
       throw new FlareLobbyError("INVALID_PAYLOAD");
     }
 
-    const memberRows = this.readMemberRows();
+    const memberRows = this.store.readMemberRows();
     const self = memberRows.find((row) => row.playerId === principal.playerId);
     if (self === undefined || self.role !== "leader") {
       throw new FlareLobbyError("FORBIDDEN", {
@@ -677,7 +663,7 @@ export class PartyDurableObject extends DurableObject<Env> {
       });
     }
 
-    const queued = this.readStateRow()?.queuedTicketId ?? null;
+    const queued = this.store.readStateRow()?.queuedTicketId ?? null;
     if (queued !== null) {
       if (queued !== options.ticketId) {
         throw new FlareLobbyError("CONFLICT", {
@@ -687,7 +673,7 @@ export class PartyDurableObject extends DurableObject<Env> {
       return {
         leaderPlayerId: principal.playerId,
         memberIds: sortedMemberIds(memberRows),
-        partyRevision: this.requireState().revision,
+        partyRevision: this.store.requireState().revision,
       };
     }
 
@@ -700,8 +686,8 @@ export class PartyDurableObject extends DurableObject<Env> {
       options.poolKey,
       now,
     );
-    this.bumpRevision(now);
-    const snapshot = this.requireSnapshot();
+    this.store.bumpRevision(now);
+    const snapshot = this.store.requireSnapshot();
     this.appendEvent("queue_started", now);
     await this.synchronizeAlarm();
 
@@ -719,7 +705,7 @@ export class PartyDurableObject extends DurableObject<Env> {
     if (!isNonEmptyString(options?.ticketId)) {
       throw new FlareLobbyError("INVALID_PAYLOAD");
     }
-    const state = this.readStateRow();
+    const state = this.store.readStateRow();
     if (state === undefined || state.queuedTicketId !== options.ticketId) {
       return;
     }
@@ -730,7 +716,7 @@ export class PartyDurableObject extends DurableObject<Env> {
        WHERE singleton_id = 1`,
       now,
     );
-    this.bumpRevision(now);
+    this.store.bumpRevision(now);
     this.appendEvent("queue_ended", now);
     await this.synchronizeAlarm();
   }
@@ -738,13 +724,14 @@ export class PartyDurableObject extends DurableObject<Env> {
   /** Alarm は期限切れ招待の掃除と無活動パーティーの削除を行います。 */
   public override async alarm(): Promise<void> {
     const now = Date.now();
+    this.store.purgeCommands(now);
     const removed = this.ctx.storage.sql.exec(
       `DELETE FROM flarelobby_party_invites
        WHERE party_id = ? AND (used_at_ms IS NOT NULL OR expires_at_ms <= ?) RETURNING used_at_ms`,
       this.partyName,
       now,
     );
-    const state = this.readStateRow();
+    const state = this.store.readStateRow();
     if (
       state !== undefined &&
       state.queuedTicketId === null &&
@@ -755,7 +742,7 @@ export class PartyDurableObject extends DurableObject<Env> {
       state &&
       removed.toArray().some((row) => row["used_at_ms"] === null)
     ) {
-      this.bumpRevision(state.updatedAt);
+      this.store.bumpRevision(state.updatedAt);
       this.appendEvent("invite_expired", now);
     }
     await this.flushMembershipReleases();
@@ -779,7 +766,7 @@ export class PartyDurableObject extends DurableObject<Env> {
     if (afterSequence === null) {
       return createErrorResponse(new FlareLobbyError("INVALID_PAYLOAD"));
     }
-    const events = this.readEvents(afterSequence);
+    const events = this.store.readEvents(afterSequence);
     const wantsWebSocket =
       request.headers.get("upgrade")?.toLowerCase() === "websocket";
     if (!wantsWebSocket) {
@@ -874,12 +861,14 @@ export class PartyDurableObject extends DurableObject<Env> {
   }
 
   private isMember(playerId: string): boolean {
-    return this.readMemberRows().some((row) => row.playerId === playerId);
+    return this.store.readMemberRows().some((row) => row.playerId === playerId);
   }
 
   /** 指定主体がリーダーであることを要求します。 */
   private requireLeader(playerId: string): void {
-    const self = this.readMemberRows().find((row) => row.playerId === playerId);
+    const self = this.store
+      .readMemberRows()
+      .find((row) => row.playerId === playerId);
     if (self === undefined || self.role !== "leader") {
       throw new FlareLobbyError("FORBIDDEN", {
         message: "この操作はリーダーだけが行えます。",
@@ -898,8 +887,8 @@ export class PartyDurableObject extends DurableObject<Env> {
 
   private dissolveInternal(): PartySnapshot {
     const now = Date.now();
-    this.bumpRevision(now);
-    const before = this.requireSnapshot();
+    this.store.bumpRevision(now);
+    const before = this.store.requireSnapshot();
     for (const member of before.members) this.removeMember(member.playerId);
     const dissolved: PartySnapshot = Object.freeze({
       ...before,
@@ -925,7 +914,7 @@ export class PartyDurableObject extends DurableObject<Env> {
   ): PartyEvent {
     return this.appendEventWithSnapshot(
       type,
-      this.requireSnapshot(),
+      this.store.requireSnapshot(),
       occurredAtMs,
     );
   }
@@ -935,27 +924,7 @@ export class PartyDurableObject extends DurableObject<Env> {
     snapshot: PartySnapshot,
     occurredAtMs: number,
   ): PartyEvent {
-    const occurredAt = new Date(occurredAtMs).toISOString();
-    const sequence = this.ctx.storage.sql
-      .exec<{ sequence: number }>(
-        `INSERT INTO flarelobby_party_events (
-           type, snapshot_json, party_revision, occurred_at
-         ) VALUES (?, ?, ?, ?)
-         RETURNING event_id AS sequence`,
-        type,
-        JSON.stringify(snapshot),
-        snapshot.revision,
-        occurredAt,
-      )
-      .one().sequence;
-
-    const event: PartyEvent = Object.freeze({
-      sequence,
-      partyRevision: snapshot.revision,
-      type,
-      snapshot,
-      occurredAt,
-    });
+    const event = this.store.appendEvent(type, snapshot, occurredAtMs);
     this.notifyPartyEvent(event);
     return event;
   }
@@ -988,208 +957,6 @@ export class PartyDurableObject extends DurableObject<Env> {
     }
   }
 
-  private readEvents(afterSequence: number): readonly PartyEvent[] {
-    return this.ctx.storage.sql
-      .exec<EventRow>(
-        `SELECT event_id AS sequence, type, snapshot_json AS snapshotJson,
-                party_revision AS partyRevision, occurred_at AS occurredAt
-         FROM flarelobby_party_events
-         WHERE event_id > ?
-         ORDER BY event_id ASC`,
-        afterSequence,
-      )
-      .toArray()
-      .map((row) =>
-        Object.freeze({
-          sequence: row.sequence,
-          partyRevision: row.partyRevision,
-          type: row.type,
-          snapshot: JSON.parse(row.snapshotJson) as PartySnapshot,
-          occurredAt: row.occurredAt,
-        }),
-      );
-  }
-
-  private bumpRevision(now: number): void {
-    this.ctx.storage.sql.exec(
-      `UPDATE flarelobby_party_state SET revision = revision + 1, updated_at = ?
-       WHERE singleton_id = 1`,
-      now,
-    );
-  }
-
-  private readStateRow(): StateRow | undefined {
-    return this.ctx.storage.sql
-      .exec<StateRow>(
-        `SELECT party_id AS partyId, revision, max_party_size AS maxPartySize,
-                queued_ticket_id AS queuedTicketId, queued_pool_key AS queuedPoolKey,
-                created_at AS createdAt, updated_at AS updatedAt
-         FROM flarelobby_party_state WHERE singleton_id = 1`,
-      )
-      .toArray()[0];
-  }
-
-  private requireState(): StateRow {
-    const state = this.readStateRow();
-    if (state === undefined) {
-      throw new FlareLobbyError("CONFLICT", {
-        message: "存在しないパーティーです。",
-      });
-    }
-    return state;
-  }
-
-  private readMemberRows(): readonly MemberRow[] {
-    return this.ctx.storage.sql
-      .exec<MemberRow>(
-        `SELECT player_id AS playerId, role, joined_at AS joinedAt
-         FROM flarelobby_party_members
-         WHERE party_id = ?
-         ORDER BY joined_at ASC, player_id ASC`,
-        this.partyName,
-      )
-      .toArray();
-  }
-
-  private readSnapshot(): PartySnapshot | null {
-    const state = this.readStateRow();
-    if (state === undefined) {
-      return null;
-    }
-    const members = this.readMemberRows().map((row) =>
-      Object.freeze({
-        playerId: row.playerId,
-        role: row.role,
-        joinedAt: row.joinedAt,
-      }),
-    );
-    const invites = this.ctx.storage.sql
-      .exec<InviteRow>(
-        `SELECT player_id AS playerId, token, expires_at_ms AS expiresAtMs,
-                created_at AS createdAt
-         FROM flarelobby_party_invites
-         WHERE party_id = ? AND used_at_ms IS NULL AND expires_at_ms > ?
-         ORDER BY created_at ASC, player_id ASC`,
-        this.partyName,
-        Date.now(),
-      )
-      .toArray()
-      .map((row) =>
-        Object.freeze({
-          playerId: row.playerId,
-          token: row.token,
-          expiresAt: new Date(row.expiresAtMs).toISOString(),
-          createdAt: new Date(row.createdAt).toISOString(),
-        }),
-      );
-    return Object.freeze({
-      partyId: state.partyId,
-      revision: state.revision,
-      maxPartySize: state.maxPartySize,
-      members,
-      invites,
-      queuedTicket:
-        state.queuedTicketId === null || state.queuedPoolKey === null
-          ? null
-          : Object.freeze({
-              ticketId: state.queuedTicketId,
-              poolKey: state.queuedPoolKey,
-            }),
-      createdAt: new Date(state.createdAt).toISOString(),
-      updatedAt: new Date(state.updatedAt).toISOString(),
-    });
-  }
-
-  private requireSnapshot(): PartySnapshot {
-    const snapshot = this.readSnapshot();
-    if (snapshot === null) {
-      throw new FlareLobbyError("CONNECTION_FAILED");
-    }
-    return snapshot;
-  }
-
-  private readActiveInvite(playerId: string): PartyInvite | null {
-    const row = this.ctx.storage.sql
-      .exec<InviteRow>(
-        `SELECT player_id AS playerId, token, expires_at_ms AS expiresAtMs,
-                created_at AS createdAt
-         FROM flarelobby_party_invites
-         WHERE party_id = ? AND player_id = ? AND used_at_ms IS NULL
-           AND expires_at_ms > ?
-         ORDER BY created_at ASC LIMIT 1`,
-        this.partyName,
-        playerId,
-        Date.now(),
-      )
-      .toArray()[0];
-    if (row === undefined) {
-      return null;
-    }
-    return Object.freeze({
-      playerId: row.playerId,
-      token: row.token,
-      expiresAt: new Date(row.expiresAtMs).toISOString(),
-      createdAt: new Date(row.createdAt).toISOString(),
-    });
-  }
-
-  private readInviteByToken(token: string): InviteRow | undefined {
-    return this.ctx.storage.sql
-      .exec<InviteRow>(
-        `SELECT player_id AS playerId, token, expires_at_ms AS expiresAtMs,
-                used_at_ms AS usedAtMs, created_at AS createdAt
-         FROM flarelobby_party_invites
-         WHERE party_id = ? AND token = ?`,
-        this.partyName,
-        token,
-      )
-      .toArray()[0];
-  }
-
-  private readProcessedCommand(
-    command: string,
-    principal: Principal,
-    normalized: {
-      readonly requestId: string | null;
-      readonly payloadJson: string;
-    },
-  ): ProcessedCommandRow | undefined {
-    if (normalized.requestId === null) return undefined;
-    const replayed = this.ctx.storage.sql
-      .exec<ProcessedCommandRow>(
-        `SELECT request_id AS requestId, command, player_id AS playerId,
-                payload_json AS payloadJson, result_json AS resultJson,
-                created_at AS createdAt
-         FROM flarelobby_party_processed_commands
-         WHERE request_id = ?`,
-        normalized.requestId,
-      )
-      .toArray()[0];
-    if (
-      replayed !== undefined &&
-      (replayed.command !== command ||
-        replayed.playerId !== principal.playerId ||
-        replayed.payloadJson !== normalized.payloadJson)
-    ) {
-      return rejectProcessedCommandConflict();
-    }
-    return replayed;
-  }
-
-  private recordProcessedCommand(command: ProcessedCommandRow): void {
-    this.ctx.storage.sql.exec(
-      `INSERT INTO flarelobby_party_processed_commands (
-         request_id, command, player_id, payload_json, result_json, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?)`,
-      command.requestId,
-      command.command,
-      command.playerId,
-      command.payloadJson,
-      command.resultJson,
-      command.createdAt,
-    );
-  }
-
   private async synchronizeAlarm(): Promise<void> {
     const nextInviteExpiry = this.ctx.storage.sql
       .exec<{ nextExpiresAt: number | null }>(
@@ -1199,7 +966,7 @@ export class PartyDurableObject extends DurableObject<Env> {
         this.partyName,
       )
       .one().nextExpiresAt;
-    const state = this.readStateRow();
+    const state = this.store.readStateRow();
     const idleCleanupAt =
       state === undefined || state.queuedTicketId !== null
         ? null
@@ -1209,9 +976,12 @@ export class PartyDurableObject extends DurableObject<Env> {
       .toArray().length
       ? Date.now() + 5000
       : null;
-    const candidates = [nextInviteExpiry, idleCleanupAt, releaseAt].filter(
-      (value): value is number => value !== null,
-    );
+    const candidates = [
+      nextInviteExpiry,
+      idleCleanupAt,
+      releaseAt,
+      this.store.nextCommandExpiry(),
+    ].filter((value): value is number => value !== null);
     const current = await this.ctx.storage.getAlarm();
     if (candidates.length === 0) {
       if (current !== null) {
@@ -1252,262 +1022,10 @@ async function requireGatewayPrincipal(
   return principal;
 }
 
-function migratePartySchema(sql: SqlStorage): void {
-  const upgrade =
-    sql
-      .exec(
-        `SELECT 1 FROM sqlite_schema WHERE name='flarelobby_party_events' AND sql NOT LIKE '%invite_expired%'`,
-      )
-      .toArray().length > 0;
-  if (upgrade)
-    sql.exec(`DROP INDEX IF EXISTS idx_flarelobby_party_events_event;
-    ALTER TABLE flarelobby_party_events RENAME TO flarelobby_party_events_v1;`);
-  sql.exec(`
-    CREATE TABLE IF NOT EXISTS flarelobby_party_schema_migrations (
-      version INTEGER PRIMARY KEY,
-      applied_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS flarelobby_party_state (
-      singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
-      party_id TEXT NOT NULL UNIQUE,
-      revision INTEGER NOT NULL,
-      max_party_size INTEGER NOT NULL,
-      queued_ticket_id TEXT,
-      queued_pool_key TEXT,
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS flarelobby_party_members (
-      party_id TEXT NOT NULL,
-      player_id TEXT NOT NULL,
-      role TEXT NOT NULL CHECK (role IN ('leader', 'member')),
-      joined_at TEXT NOT NULL,
-      PRIMARY KEY (party_id, player_id)
-    );
-
-    CREATE TABLE IF NOT EXISTS flarelobby_party_releases (player_id TEXT PRIMARY KEY);
-    CREATE TRIGGER IF NOT EXISTS flarelobby_party_claim_committed AFTER INSERT ON flarelobby_party_members
-      BEGIN DELETE FROM flarelobby_party_releases WHERE player_id=NEW.player_id; END;
-
-    CREATE TABLE IF NOT EXISTS flarelobby_party_invites (
-      party_id TEXT NOT NULL,
-      player_id TEXT NOT NULL,
-      token TEXT NOT NULL UNIQUE,
-      expires_at_ms INTEGER NOT NULL,
-      used_at_ms INTEGER,
-      created_at INTEGER NOT NULL,
-      PRIMARY KEY (party_id, player_id)
-    );
-
-    CREATE TABLE IF NOT EXISTS flarelobby_party_events (
-      event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-      type TEXT NOT NULL CHECK (type IN (
-        'created', 'member_joined', 'member_left', 'leader_transferred',
-        'invite_created', 'invite_expired', 'queue_started', 'queue_ended', 'dissolved'
-      )),
-      snapshot_json TEXT NOT NULL,
-      party_revision INTEGER NOT NULL,
-      occurred_at TEXT NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_flarelobby_party_events_event
-      ON flarelobby_party_events (event_id);
-
-    CREATE TABLE IF NOT EXISTS flarelobby_party_processed_commands (
-      request_id TEXT PRIMARY KEY,
-      command TEXT NOT NULL,
-      player_id TEXT NOT NULL,
-      payload_json TEXT NOT NULL,
-      result_json TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    );
-  `);
-  if (upgrade)
-    sql.exec(`INSERT INTO flarelobby_party_events SELECT * FROM flarelobby_party_events_v1;
-    DROP TABLE flarelobby_party_events_v1;`);
-}
-
-function normalizeCreation(options: PartyCreationOptions): {
-  readonly requestId: string;
-  readonly maxPartySize: number;
-  readonly payloadJson: string;
-} {
-  const requestId = normalizeRequestId(options?.requestId);
-  const rawMaxPartySize = options.maxPartySize;
-  const maxPartySize =
-    rawMaxPartySize === undefined
-      ? DEFAULT_PARTY_MAX_SIZE
-      : normalizePositiveSafeInteger(rawMaxPartySize, "maxPartySize");
-  if (maxPartySize < 2 || maxPartySize > 64) {
-    throw new FlareLobbyError("INVALID_PAYLOAD", {
-      message: "maxPartySize は 2 以上 64 以下で指定してください。",
-    });
-  }
-  return {
-    requestId,
-    maxPartySize,
-    payloadJson: JSON.stringify({ maxPartySize }),
-  };
-}
-
-function normalizeInvite(options: PartyInviteOptions): {
-  readonly requestId: string;
-  readonly invitedPlayerId: string;
-  readonly ttlMs: number | undefined;
-  readonly payloadJson: string;
-} {
-  const requestId = normalizeRequestId(options?.requestId);
-  const invitedPlayerId = normalizeIdentifier(options?.playerId, "playerId");
-  const ttlMs =
-    options.ttlMs === undefined
-      ? undefined
-      : normalizePositiveSafeInteger(options.ttlMs, "ttlMs");
-  return {
-    requestId,
-    invitedPlayerId,
-    ttlMs,
-    payloadJson: JSON.stringify({
-      playerId: invitedPlayerId,
-      ttlMs: ttlMs ?? null,
-    }),
-  };
-}
-
-function normalizeInviteAcceptance(options: PartyInviteAcceptanceOptions): {
-  readonly requestId: string;
-  readonly token: string;
-  readonly payloadJson: string;
-} {
-  const requestId = normalizeRequestId(options?.requestId);
-  const token = normalizeIdentifier(options?.token, "token", 128);
-  return {
-    requestId,
-    token,
-    payloadJson: JSON.stringify({ token }),
-  };
-}
-
-function normalizeOptionalRequestIdOperation(options: PartyOperationOptions): {
-  readonly requestId: string | null;
-  readonly payloadJson: string;
-} {
-  return {
-    requestId:
-      options?.requestId === undefined
-        ? null
-        : normalizeRequestId(options.requestId),
-    payloadJson: "{}",
-  };
-}
-
-function normalizeLeadershipTransfer(options: PartyLeadershipTransferOptions): {
-  readonly requestId: string;
-  readonly targetPlayerId: string;
-  readonly payloadJson: string;
-} {
-  const requestId = normalizeRequestId(options?.requestId);
-  const targetPlayerId = normalizeIdentifier(options?.playerId, "playerId");
-  return {
-    requestId,
-    targetPlayerId,
-    payloadJson: JSON.stringify({ playerId: targetPlayerId }),
-  };
-}
-
-function rejectProcessedCommandConflict(): never {
-  throw new FlareLobbyError("CONFLICT", {
-    message: "同じ requestId に異なる操作内容を指定できません。",
-  });
-}
-
-function parseReplayLeaveResult(resultJson: string): PartySnapshot | null {
-  const parsed: unknown = JSON.parse(resultJson);
-  if (
-    typeof parsed === "object" &&
-    parsed !== null &&
-    !Array.isArray(parsed) &&
-    "dissolved" in parsed &&
-    parsed.dissolved === true
-  ) {
-    return null;
-  }
-  return parsed as PartySnapshot;
-}
-
-function parseReplayDissolveResult(resultJson: string): PartySnapshot {
-  const parsed: unknown = JSON.parse(resultJson);
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return rejectProcessedCommandConflict();
-  }
-  return parsed as PartySnapshot;
-}
-
-function parseAfterQueryValue(value: string | null): number | null {
-  if (value === null || value === "") {
-    return 0;
-  }
-  if (!/^\d+$/u.test(value)) {
-    return null;
-  }
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
-}
-
-function normalizePositiveSafeInteger(
-  value: unknown,
-  fieldName: string,
-): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
-    throw new FlareLobbyError("INVALID_PAYLOAD", {
-      message: `${fieldName} は 1 以上の安全な整数で指定してください。`,
-    });
-  }
-  return value;
-}
-
-function normalizeRequestId(value: unknown): string {
-  return normalizeIdentifier(value, "requestId", 512);
-}
-
-function normalizeIdentifier(
-  value: unknown,
-  fieldName: string,
-  maxLength = 512,
-): string {
-  if (
-    typeof value !== "string" ||
-    value.length === 0 ||
-    value.length > maxLength
-  ) {
-    throw new FlareLobbyError("INVALID_PAYLOAD", {
-      message: `${fieldName} は 1 文字以上 ${maxLength} 文字以下の文字列で指定してください。`,
-    });
-  }
-  return value;
-}
-
-function sortedMemberIds(rows: readonly MemberRow[]): readonly PlayerId[] {
+function sortedMemberIds(rows: readonly PartyMember[]): readonly PlayerId[] {
   return rows.map((row) => row.playerId).sort(compareStrings);
-}
-
-function normalizeNonNegativeSafeInteger(
-  value: number,
-  fieldName: string,
-): number {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new FlareLobbyError("INVALID_PAYLOAD", {
-      message: `${fieldName} は 0 以上の安全な整数で指定してください。`,
-    });
-  }
-  return value;
 }
 
 function compareStrings(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0;
 }

@@ -428,6 +428,29 @@ describe("Party Gateway API バリデーション", () => {
     expect(response.status).toBeGreaterThanOrEqual(400);
     const body = await response.json<FlareLobbyErrorPayload>();
     expect(body.code).toBe("INVALID_MESSAGE");
+
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(65));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const streamed = await worker.fetch(
+      new Request("https://example.test/v1/parties", {
+        method: "POST",
+        headers,
+        body: stream,
+      }) as unknown as Parameters<typeof worker.fetch>[0],
+      env,
+      {} as ExecutionContext,
+    );
+    expect((await streamed.json<FlareLobbyErrorPayload>()).code).toBe(
+      "INVALID_MESSAGE",
+    );
+    expect(cancelled).toBe(true);
   });
 
   it("対応しないメソッドや未知の操作は 404 を返す", async () => {
