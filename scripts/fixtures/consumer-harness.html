@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <title>consumer harness</title>
+  </head>
+  <body>
+    <div id="ready">loading</div>
+    <script>
+      window.__consumerEndpoint =
+        new URLSearchParams(location.search).get("endpoint") ?? "";
+    </script>
+    <script type="module" src="/src/consumer-harness.ts"></script>
+    <script type="module">
+      const deadline = Date.now() + 15000;
+      const timer = setInterval(() => {
+        if (window.__consumerHarness || Date.now() > deadline) {
+          document.getElementById("ready").textContent =
+            window.__consumerHarness ? "ready" : "timeout";
+          if (window.__consumerHarness || Date.now() > deadline)
+            clearInterval(timer);
+        }
+      }, 50);
+    </script>
+  </body>
+</html>
