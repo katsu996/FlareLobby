@@ -59,7 +59,7 @@
 `created` / `member_joined` / `member_left` / `leader_transferred` /
 `invite_created` / `invite_expired` / `queue_started` / `queue_ended` / `dissolved` を配信します。
 各イベントは完全 Snapshot を運び、`sequence` は単調増加します。
-直近 128 件を保持し、`afterSequence` 以降の未取得分を返します。履歴に欠落がある場合は最新イベント 1 件だけを返すため、その Snapshot で状態を置き換えてください。解散時は最終イベントのみ残します。
+直近 128 件を保持し、指定した位置（HTTP / WebSocket は `?after=...`、RPC は `afterSequence`）より後のイベントを返します。履歴に欠落がある場合は最新イベント 1 件だけを返すため、その Snapshot で状態を置き換えてください。解散時は最終イベントのみ残します。
 
 ## 関連文書
 

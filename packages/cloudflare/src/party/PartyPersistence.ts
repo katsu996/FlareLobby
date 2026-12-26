@@ -93,27 +93,33 @@ export class PartyPersistence {
   }
 
   public readEvents(afterSequence: number): readonly PartyEvent[] {
-    const rows = this.sql
+    // 保持範囲外の購読者には最新の完全 Snapshot 一つだけを読み出す。
+    const first = this.sql
+      .exec<{ id: number | null }>(
+        "SELECT MIN(event_id) AS id FROM flarelobby_party_events",
+      )
+      .one().id;
+    if (first === null) return [];
+    const gap = first > afterSequence + 1;
+    return this.sql
       .exec<EventRow>(
         `SELECT event_id AS sequence, type, snapshot_json AS snapshotJson,
                 party_revision AS partyRevision, occurred_at AS occurredAt
          FROM flarelobby_party_events
          WHERE event_id > ?
-         ORDER BY event_id ASC`,
+         ORDER BY event_id ${gap ? "DESC LIMIT 1" : "ASC"}`,
         afterSequence,
       )
-      .toArray();
-    // 履歴から外れた購読者は、最新イベントの完全 Snapshot 一つで復帰できる。
-    const gap = rows[0] !== undefined && rows[0].sequence > afterSequence + 1;
-    return (gap ? rows.slice(-1) : rows).map((row) =>
-      Object.freeze({
-        sequence: row.sequence,
-        partyRevision: row.partyRevision,
-        type: row.type,
-        snapshot: JSON.parse(row.snapshotJson) as PartySnapshot,
-        occurredAt: row.occurredAt,
-      }),
-    );
+      .toArray()
+      .map((row) =>
+        Object.freeze({
+          sequence: row.sequence,
+          partyRevision: row.partyRevision,
+          type: row.type,
+          snapshot: JSON.parse(row.snapshotJson) as PartySnapshot,
+          occurredAt: row.occurredAt,
+        }),
+      );
   }
 
   public bumpRevision(now: number): void {

@@ -402,21 +402,21 @@ export class RoomOperations {
     // 公開状態遷移の規約に従い、開始操作の内部で準備中を経由します。
     // 2 つの SQL 更新には await を挟まないため、外部からは一つの原子的な
     // Room 操作として観測されます。
-    this.deps.exec(
-      `UPDATE flarelobby_rooms
-       SET state = 'preparing', state_started_at = ?, revision = ?
-       WHERE singleton_id = 1`,
+    writeRoomState(
+      this.deps,
+      "preparing",
       startedAt,
       preparationRevision,
+      null,
     );
     const preparingSnapshot = this.deps.persistence.readRequiredSnapshot();
     this.deps.broadcastRoomSnapshot(preparingSnapshot);
-    this.deps.exec(
-      `UPDATE flarelobby_rooms
-       SET state = 'in_progress', state_started_at = ?, revision = ?
-       WHERE singleton_id = 1`,
+    writeRoomState(
+      this.deps,
+      "in_progress",
       startedAt,
       preparationRevision + 1,
+      null,
     );
 
     const snapshot = this.deps.persistence.readRequiredSnapshot();
