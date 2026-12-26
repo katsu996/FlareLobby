@@ -569,16 +569,24 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     const ticket = this.activeQueueTicket;
     if (ticket && !isTerminalQueueStatus(ticket.status))
       return ticket.cancel(options);
-    let queued = this.snapshot.queuedTicket;
-    if (queued && !queued.poolId)
-      queued = (await this.refresh(options)).queuedTicket;
+    const target = this.snapshot.queuedTicket;
+    if (!target) throw new FlareLobbyError("CONFLICT");
+    const queued = target.poolId
+      ? target
+      : (await this.refresh(options)).queuedTicket;
     this.assertActive();
-    if (!queued?.poolId) throw new FlareLobbyError("CONFLICT");
+    if (
+      !queued?.poolId ||
+      queued.ticketId !== target.ticketId ||
+      queued.poolKey !== target.poolKey
+    ) {
+      throw new FlareLobbyError("CONFLICT");
+    }
     return (
       await requestTicketCancellation(
         this.transport,
         queued.poolId,
-        queued.ticketId,
+        target.ticketId,
         options,
       )
     ).ticket;
