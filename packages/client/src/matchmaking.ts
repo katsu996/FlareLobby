@@ -215,6 +215,26 @@ interface MatchRoomConnection<TApp extends AnyFlareLobbyApp> {
   readonly snapshot: RoomConnectionResult<TApp>["snapshot"];
 }
 
+export async function requestTicketCancellation<TApp extends AnyFlareLobbyApp>(
+  transport: MatchmakingTransport<TApp>,
+  poolId: string,
+  ticketId: string,
+  options: MatchmakingTicketCancelOptions,
+) {
+  const requestId =
+    options.requestId ?? createRequestId(transport.requestIdFactory);
+  const raw = await transport.request<unknown>(
+    `${createTicketPath(poolId, ticketId)}/cancel`,
+    {
+      method: "POST",
+      body: { requestId, ticketId },
+      requestId,
+      ...requestSignalOptions(options.signal),
+    },
+  );
+  return parseTicketEnvelope<TApp>(raw);
+}
+
 interface ParsedTicketEnvelope<TApp extends AnyFlareLobbyApp> {
   readonly ticket: MatchmakingTicketSnapshot<TApp>;
   readonly connection?: MatchRoomConnection<TApp>;
@@ -661,24 +681,13 @@ class MatchmakingTicketImpl<
       return this.cancelPromise;
     }
 
-    const requestId =
-      options.requestId ?? createRequestId(this.transport.requestIdFactory);
-    const request = this.transport.request<unknown>(
-      `${createTicketPath(this.poolId, this.id)}/cancel`,
-      {
-        method: "POST",
-        body: {
-          requestId,
-          ticketId: this.id,
-        },
-        requestId,
-        ...requestSignalOptions(options.signal),
-      },
-    );
-
-    this.cancelPromise = request
-      .then((raw) => {
-        const parsed = parseTicketEnvelope<TApp>(raw);
+    this.cancelPromise = requestTicketCancellation(
+      this.transport,
+      this.poolId,
+      this.id,
+      options,
+    )
+      .then((parsed) => {
         this.inlineConnection = parsed.connection ?? this.inlineConnection;
         this.applyTicket(parsed.ticket, this.lastSequence, undefined);
         return this.snapshotState;

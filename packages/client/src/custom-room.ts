@@ -764,7 +764,9 @@ class RoomImpl<
     targetParticipantId: string,
     options: RoomOperationOptions = {},
   ): Promise<RoomSnapshot<TApp>> {
-    this.assertHost();
+    // 移譲後に応答だけを失った再送は、旧ホストでもサーバーで照合できる。
+    if (options.requestId === undefined) this.assertHost();
+    else this.assertPlayer();
     return this.sendSnapshot(
       "room.transfer_host",
       { targetParticipantId },
@@ -812,21 +814,34 @@ class RoomImpl<
     options: RoomLeaveOptions = {},
   ): Promise<RoomSnapshot<TApp>> {
     this.assertOpen();
-    const result = await this.transport.request<unknown>(
-      "/v1/custom-rooms/leave",
-      {
+    const leave = (joinToken: string) =>
+      this.transport.request<unknown>("/v1/custom-rooms/leave", {
         method: "POST",
         body: toJsonValue({
           requestId: options.requestId,
           roomId: this.id,
-          joinToken: this.joinToken,
+          joinToken,
           participantId: this.participantId,
           role: this.participantRoleState,
         }),
         idempotent: true,
         ...requestOptions(options),
-      },
-    );
+      });
+
+    const result = await leave(this.joinToken).catch(async (error: unknown) => {
+      if (
+        !(error instanceof FlareLobbyError) ||
+        error.code !== "UNAUTHENTICATED"
+      )
+        throw error;
+      const token = await this.sendCommand(
+        "room.renew_join_token",
+        {},
+        options,
+      );
+      if (!isNonEmptyString(token)) throw error;
+      return leave(token);
+    });
 
     if (!isRecord(result) || !isRoomSnapshot<TApp>(result["snapshot"])) {
       throw new FlareLobbyError("CONNECTION_FAILED");

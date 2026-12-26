@@ -44,7 +44,7 @@ export const SELECT_TICKET = `SELECT
           ticket_id AS ticketId,
           pool_id AS poolId,
           player_id AS playerId,
-          rating_value AS ratingValue,
+          MAX(0, rating_value) AS ratingValue,
           created_at AS createdAt,
           queued_at AS queuedAt,
           region,
@@ -342,6 +342,7 @@ export class TicketPersistence {
         `${SELECT_TICKET}
          WHERE status = 'waiting'
            AND queued_at IS NOT NULL
+           AND COALESCE(json_array_length(members_json), 1) = (SELECT team_size FROM flarelobby_matchmaking_pools WHERE singleton_id = 1)
            AND expires_at_ms > ?
          ORDER BY queued_at ASC, ticket_id ASC
          LIMIT ?`,

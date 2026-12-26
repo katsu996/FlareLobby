@@ -16,7 +16,7 @@ import type {
   Rating,
   RatingResult,
 } from "@flarelobby/core";
-import type { RatingRow, MatchRow } from "./rating-storage.js";
+import type { RatingRow } from "./rating-storage.js";
 import {
   ensureRatingRows,
   readTeamRatingState,
@@ -24,6 +24,9 @@ import {
   findExistingTeamMatch,
   resolveExistingTeamMatch,
   readTeamMatchRecord,
+  readTeamMatchRecords,
+  TEAM_MATCH_SELECT,
+  MATCH_SELECT,
   toRatingResult,
   readRatingState,
   readRatingRow,
@@ -469,6 +472,18 @@ export async function registerMatchResult(
   }
 
   await ensureRatingSchema(database);
+  const existing = await findExistingMatch(
+    database,
+    normalizedInput.matchId,
+    normalizedInput.resultId,
+  );
+  if (existing)
+    return resolveExistingMatch(
+      existing,
+      normalizedPool,
+      normalizedInput,
+      database,
+    );
   await ensureRatingRows(
     database,
     normalizedPool,
@@ -476,22 +491,7 @@ export async function registerMatchResult(
     normalizedConfiguration,
   );
 
-  let existing = await findExistingMatch(
-    database,
-    normalizedInput.matchId,
-    normalizedInput.resultId,
-  );
-
   for (let attempt = 0; attempt <= retryCount; attempt += 1) {
-    if (existing !== null) {
-      return resolveExistingMatch(
-        existing,
-        normalizedPool,
-        normalizedInput,
-        database,
-      );
-    }
-
     const [season, ratingA, ratingB] = await readRatingState(
       database,
       normalizedPool,
@@ -499,16 +499,14 @@ export async function registerMatchResult(
       normalizedInput.playerBId,
     );
 
-    if (season === null || ratingA === null || ratingB === null) {
-      throw new FlareLobbyError("CONNECTION_FAILED");
-    }
-
-    if (season.algorithm !== normalizedConfiguration.algorithm) {
+    if (season && season.algorithm !== normalizedConfiguration.algorithm) {
       throw new FlareLobbyError("CONFLICT", {
         message: "レーティング方式が Season の作成時設定と一致しません。",
       });
     }
 
+    if (!season || !ratingA || !ratingB)
+      throw new FlareLobbyError("CONNECTION_FAILED");
     const engine = createRatingEngine(normalizedConfiguration);
     const calculation: EloCalculation | Glicko2Calculation =
       normalizedConfiguration.algorithm === "glicko-2"
@@ -545,7 +543,8 @@ export async function registerMatchResult(
                rating_a_after, rating_b_after, created_at, applied_at
              )
              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-             WHERE EXISTS (
+             WHERE NOT EXISTS (SELECT 1 FROM flarelobby_team_rating_matches WHERE match_id = ?1 OR result_id = ?2)
+             AND EXISTS (
                SELECT 1 FROM flarelobby_ratings
                WHERE player_id = ? AND game_id = ? AND season_id = ?
                  AND pool_id = ? AND mode = ? AND region = ? AND version = ?
@@ -712,8 +711,6 @@ export async function registerMatchResult(
         normalizedInput.matchId,
         normalizedInput.resultId,
       );
-      existing = raced;
-
       if (raced !== null) {
         return resolveExistingMatch(
           raced,
@@ -761,6 +758,18 @@ export async function registerTeamMatchResult(
   const retryCount = normalizeRetryCount(maxRetries);
 
   await ensureRatingSchema(database);
+  const existing = await findExistingTeamMatch(
+    database,
+    normalizedInput.matchId,
+    normalizedInput.resultId,
+  );
+  if (existing)
+    return resolveExistingTeamMatch(
+      existing,
+      normalizedPool,
+      normalizedInput,
+      database,
+    );
   await ensureRatingRows(
     database,
     normalizedPool,
@@ -768,38 +777,20 @@ export async function registerTeamMatchResult(
     normalizedConfiguration,
   );
 
-  let existing = await findExistingTeamMatch(
-    database,
-    normalizedInput.matchId,
-    normalizedInput.resultId,
-  );
-
   for (let attempt = 0; attempt <= retryCount; attempt += 1) {
-    if (existing !== null) {
-      return resolveExistingTeamMatch(
-        existing,
-        normalizedPool,
-        normalizedInput,
-        database,
-      );
-    }
-
     const [season, ratings] = await readTeamRatingState(
       database,
       normalizedPool,
       [...normalizedInput.playerAIds, ...normalizedInput.playerBIds],
     );
 
-    if (season === null || ratings === null) {
-      throw new FlareLobbyError("CONNECTION_FAILED");
-    }
-
-    if (season.algorithm !== normalizedConfiguration.algorithm) {
+    if (season && season.algorithm !== normalizedConfiguration.algorithm) {
       throw new FlareLobbyError("CONFLICT", {
         message: "レーティング方式が Season の作成時設定と一致しません。",
       });
     }
 
+    if (!season || !ratings) throw new FlareLobbyError("CONNECTION_FAILED");
     const ratingByPlayer = new Map(ratings.map((row) => [row.playerId, row]));
     const teamAverage = (playerIds: readonly string[]): number =>
       playerIds.reduce(
@@ -946,7 +937,8 @@ export async function registerTeamMatchResult(
                team_a_id, team_b_id, result, created_at, applied_at
              )
              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-             WHERE NOT EXISTS (
+             WHERE NOT EXISTS (SELECT 1 FROM flarelobby_rating_matches WHERE match_id = ?1 OR result_id = ?2)
+             AND NOT EXISTS (
                SELECT 1 FROM json_each(?) AS expected
                WHERE NOT EXISTS (
                  SELECT 1 FROM flarelobby_ratings AS r
@@ -1072,8 +1064,6 @@ export async function registerTeamMatchResult(
         normalizedInput.matchId,
         normalizedInput.resultId,
       );
-      existing = raced;
-
       if (raced !== null) {
         return resolveExistingTeamMatch(
           raced,
@@ -1096,10 +1086,35 @@ export async function registerTeamMatchResult(
 export const recordTeamMatchResult = registerTeamMatchResult;
 
 /** 試合履歴をページング取得します。履歴は D1 の確定時刻で安定ソートします。 */
-export async function listMatchHistory(
+export function listMatchHistory(
   database: D1Database,
   query: MatchHistoryQuery,
 ): Promise<MatchHistoryPage> {
+  return readHistory(database, query, MATCH_SELECT, readMatchRecords);
+}
+
+export interface TeamMatchHistoryPage {
+  readonly matches: readonly TeamRatingMatchRecord[];
+  readonly nextCursor: string | null;
+}
+
+/** チーム戦の履歴をプレイヤー単位または Pool 全体で取得します。 */
+export function getTeamMatchHistory(
+  database: D1Database,
+  query: MatchHistoryQuery,
+): Promise<TeamMatchHistoryPage> {
+  return readHistory(database, query, TEAM_MATCH_SELECT, readTeamMatchRecords);
+}
+
+async function readHistory<Row extends HistoryCursor, RecordType>(
+  database: D1Database,
+  query: MatchHistoryQuery,
+  select: string,
+  load: (
+    db: D1Database,
+    rows: readonly Row[],
+  ) => Promise<readonly RecordType[]>,
+) {
   const pool = normalizePool(query?.pool);
   const playerId =
     query?.playerId === undefined
@@ -1127,8 +1142,15 @@ export async function listMatchHistory(
     ];
 
     if (playerId !== undefined) {
-      where.push("(player_a_id = ? OR player_b_id = ?)");
-      values.push(playerId, playerId);
+      if (select === TEAM_MATCH_SELECT) {
+        where.push(
+          "EXISTS (SELECT 1 FROM flarelobby_team_rating_match_participants p WHERE p.match_id = flarelobby_team_rating_matches.match_id AND p.player_id = ?)",
+        );
+        values.push(playerId);
+      } else {
+        where.push("(player_a_id = ? OR player_b_id = ?)");
+        values.push(playerId, playerId);
+      }
     }
 
     if (cursor !== null) {
@@ -1138,37 +1160,16 @@ export async function listMatchHistory(
 
     values.push(limit + 1);
     const rows = await database
-      .prepare(
-        `SELECT
-           match_id AS matchId,
-           result_id AS resultId,
-           game_id AS gameId,
-           season_id AS seasonId,
-           pool_id AS poolId,
-           mode,
-           region,
-           player_a_id AS playerAId,
-           player_b_id AS playerBId,
-           result,
-           rating_a_before AS ratingABefore,
-           rating_b_before AS ratingBBefore,
-           delta_a AS deltaA,
-           delta_b AS deltaB,
-           rating_a_after AS ratingAAfter,
-           rating_b_after AS ratingBAfter,
-           created_at AS createdAt,
-           applied_at AS appliedAt
-         FROM flarelobby_rating_matches
+      .prepare(`${select}
          WHERE ${where.join(" AND ")}
          ORDER BY applied_at DESC, match_id DESC
-         LIMIT ?`,
-      )
+         LIMIT ?`)
       .bind(...values)
-      .all<MatchRow>();
+      .all<Row>();
 
     const hasNext = rows.results.length > limit;
     const matchRows = hasNext ? rows.results.slice(0, limit) : rows.results;
-    const records = await readMatchRecords(database, matchRows);
+    const records = await load(database, matchRows);
     const last = matchRows[matchRows.length - 1];
 
     return Object.freeze({
@@ -1200,6 +1201,7 @@ function normalizeTeamMatchResultInput(
   const matchId = normalizeIdentifier(input.matchId, "matchId");
   const teamAId = normalizeIdentifier(input.teamAId, "teamAId");
   const teamBId = normalizeIdentifier(input.teamBId, "teamBId");
+  if (teamAId === teamBId) throw new FlareLobbyError("INVALID_PAYLOAD");
   const playerAIds = normalizePlayerIdList(input.playerAIds, "playerAIds");
   const playerBIds = normalizePlayerIdList(input.playerBIds, "playerBIds");
 

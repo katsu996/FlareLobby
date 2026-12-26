@@ -165,7 +165,6 @@ async function joinQueue(): Promise<void> {
   try {
     const ticket = await getClient().joinMatchmaking(SOLO_POOL, {
       requestId: crypto.randomUUID(),
-      ttlMs: 60_000,
     });
     activeTicket = ticket;
     log(`1v1キューに参加: ${ticket.id}`);

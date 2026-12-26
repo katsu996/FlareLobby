@@ -32,6 +32,7 @@ export {
   applyMatchResult,
   ensureRatingSchema,
   getMatchHistory,
+  getTeamMatchHistory,
   getPlayerRating,
   getRating,
   listMatchHistory,
@@ -185,6 +186,7 @@ export type {
 } from "./matchmaking.js";
 export type {
   MatchHistoryPage,
+  TeamMatchHistoryPage,
   MatchHistoryQuery,
   MatchResultRegistration,
   MatchResultRegistrationInput,

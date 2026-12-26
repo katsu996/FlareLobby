@@ -5,6 +5,7 @@ import {
   createGatewayPrincipalEnvelope,
   defineFlareLobby,
   getMatchmakingTicketWebSocketRoute,
+  registerMatchResult,
 } from "../src/index.js";
 import type { MatchmakingTicketRecord } from "../src/index.js";
 import type { MatchmakingPool } from "@flarelobby/core";
@@ -40,6 +41,65 @@ const testLobby = defineFlareLobby({
 });
 
 const testWorker = testLobby.createGatewayWorker<Env>();
+
+it("同じ DO に割り当てられる別 ID の Pool 設定を拒否する", () => {
+  expect(() =>
+    defineFlareLobby({
+      ...testLobby.configuration,
+      matchmakingPools: [pool, { ...pool, id: "alias" }],
+    }),
+  ).toThrow(/重複/);
+});
+
+it.each([0, 1500.5])(
+  "初期値 %s で敗北しても正常にマッチングできる",
+  async (initialRating) => {
+    const rating = { initialRating };
+    const p = {
+      ...pool,
+      id: `pool-${initialRating}`,
+      mode: `mode-${initialRating}`,
+    };
+    const worker = defineFlareLobby({
+      ...testLobby.configuration,
+      matchmakingPools: [{ ...p, rating }],
+    }).createGatewayWorker<Env>();
+    const loser = crypto.randomUUID();
+    await registerMatchResult(
+      env.FLARE_LOBBY_DB,
+      p,
+      {
+        result: 0,
+        playerAId: `${loser}-player`,
+        playerBId: "b",
+        matchId: crypto.randomUUID(),
+        resultId: crypto.randomUUID(),
+      },
+      rating,
+    );
+    for (const who of [loser, crypto.randomUUID()]) {
+      const response = await worker.fetch(
+        new Request(
+          `https://example.test/v1/matchmaking/pools/${p.id}/tickets`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-test-principal": who,
+            },
+            body: JSON.stringify({ requestId: crypto.randomUUID() }),
+          },
+        ) as unknown as Parameters<typeof worker.fetch>[0],
+        env,
+        {} as ExecutionContext,
+      );
+      expect(response.status).toBe(201);
+      expect((await response.json<TicketResponse>()).ticket.status).toBe(
+        who === loser ? "waiting" : "matched",
+      );
+    }
+  },
+);
 
 interface TicketResponse {
   readonly ticket: MatchmakingTicketRecord;
@@ -103,6 +163,24 @@ describe("Matchmaking Gateway API", () => {
     const first = await createTicket(`gateway-first-${crypto.randomUUID()}`);
     expect(first.ticket.status).toBe("waiting");
 
+    const renamed = defineFlareLobby({
+      ...testLobby.configuration,
+      matchmakingPools: [{ ...pool, id: "renamed" }],
+    }).createGatewayWorker<Env>();
+    const alias = await renamed.fetch(
+      new Request(
+        `https://example.test/v1/matchmaking/pools/renamed/tickets/${first.ticket.id}`,
+        {
+          headers: {
+            "x-test-principal": first.ticket.player.id.replace(/-player$/u, ""),
+          },
+        },
+      ) as unknown as Parameters<typeof renamed.fetch>[0],
+      env,
+      {} as ExecutionContext,
+    );
+    expect(alias.status).toBe(400);
+    await expect(alias.json()).resolves.toMatchObject({ code: "CONFLICT" });
     const eventsPath = `/v1/matchmaking/pools/${encodeURIComponent(pool.id)}/tickets/${encodeURIComponent(first.ticket.id)}/events`;
     const waitingEventsResponse = await fetchWorker(
       eventsPath,

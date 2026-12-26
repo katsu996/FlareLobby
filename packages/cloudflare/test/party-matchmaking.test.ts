@@ -106,7 +106,7 @@ describe("パーティー単位のマッチング統合", () => {
       expect(ticket.players?.map((member) => member.id)).toEqual(
         [...party.memberPlayerIds].sort(),
       );
-      expect(ticket.party).toEqual({ partyId: party.partyId, revision: 3 });
+      expect(ticket.party).toEqual({ partyId: party.partyId, revision: 4 });
       ticketIds.push(ticket.id);
     }
 
@@ -192,11 +192,33 @@ describe("パーティー単位のマッチング統合", () => {
     const partyStub = env.FLARE_LOBBY_PARTIES.getByName(party.partyId);
     const leader = await createGatewayPrincipal(party.leaderPlayerId);
     const member = await createGatewayPrincipal(party.memberPlayerIds[1]);
-    const solo = await stub.createTicket({
+    const soloRequest = {
       gatewayPrincipal: member,
       requestId: crypto.randomUUID(),
-      rating: 1_500,
-    });
+      rating: 1500,
+    };
+    await runInDurableObject(
+      stub,
+      async (instance: MatchPoolDurableObject, state) => {
+        await expect(instance.createTicket(soloRequest)).rejects.toMatchObject({
+          code: "INVALID_PAYLOAD",
+        });
+        // 旧版から残った単独待機を再現する。新版の 2 対 2 では新規作成できない。
+        state.storage.sql.exec(
+          "UPDATE flarelobby_matchmaking_pools SET team_size=1",
+        );
+      },
+    );
+    const solo = await stub.createTicket(soloRequest);
+    await runInDurableObject(
+      stub,
+      (_instance: MatchPoolDurableObject, state) => {
+        state.storage.sql.exec(
+          "UPDATE flarelobby_matchmaking_pools SET team_size=2",
+        );
+      },
+    );
+    expect((await stub.searchCandidates()).inspectedTicketCount).toBe(0);
     const request = {
       gatewayPrincipal: leader,
       requestId: crypto.randomUUID(),

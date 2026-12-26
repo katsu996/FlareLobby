@@ -364,18 +364,7 @@ class FlareLobbyClientImpl<
       throw new FlareLobbyError("CONNECTION_FAILED");
     }
 
-    if (timeoutMs === undefined) {
-      return this.requestWithoutTimeout<TResponse>(
-        url,
-        options,
-        requestId,
-        headersBase,
-        body,
-        fetchImplementation,
-      );
-    }
-
-    return this.requestWithTimeout<TResponse>(
+    return this.sendRequest<TResponse>(
       url,
       options,
       requestId,
@@ -386,62 +375,14 @@ class FlareLobbyClientImpl<
     );
   }
 
-  private async requestWithoutTimeout<TResponse>(
+  private sendRequest<TResponse>(
     url: URL,
     options: ClientRequestOptions,
     requestId: RequestId | undefined,
     headersBase: Headers,
     body: string | undefined,
     fetchImplementation: FetchImplementation,
-  ): Promise<TResponse> {
-    const token = await this.readAccessToken();
-    throwIfAborted(options.signal);
-
-    const headers = new Headers(headersBase);
-    headers.set("Authorization", `Bearer ${token}`);
-    headers.set("Accept", "application/json");
-
-    let response: Response;
-    try {
-      response = await fetchImplementation(url, {
-        method: options.method ?? "GET",
-        headers,
-        ...(body === undefined ? {} : { body }),
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
-      });
-    } catch (error) {
-      if (options.signal?.aborted || isAbortError(error)) {
-        throw createErrorWithRequestId("CANCELLED", requestId);
-      }
-
-      throw createErrorWithRequestId("CONNECTION_FAILED", requestId);
-    }
-
-    if (!isResponseLike(response)) {
-      throw createErrorWithRequestId("CONNECTION_FAILED", requestId);
-    }
-
-    const responseBody = await readResponseBody(response, requestId);
-
-    if (!response.ok) {
-      throw normalizeHttpError(response, responseBody, requestId);
-    }
-
-    if (!responseBody.ok) {
-      throw responseBody.error;
-    }
-
-    return responseBody.value as TResponse;
-  }
-
-  private requestWithTimeout<TResponse>(
-    url: URL,
-    options: ClientRequestOptions,
-    requestId: RequestId | undefined,
-    headersBase: Headers,
-    body: string | undefined,
-    fetchImplementation: FetchImplementation,
-    timeoutMs: number,
+    timeoutMs: number | undefined,
   ): Promise<TResponse> {
     const userSignal = options.signal;
     const disposeSignal = this.disposeController.signal;
@@ -489,7 +430,7 @@ class FlareLobbyClientImpl<
         doReject(createErrorWithRequestId("TIMEOUT", requestId));
       };
 
-      timer = setTimeout(onTimeout, timeoutMs);
+      if (timeoutMs !== undefined) timer = setTimeout(onTimeout, timeoutMs);
       if (userSignal !== undefined) {
         userSignal.addEventListener("abort", onUserAbort, { once: true });
       }

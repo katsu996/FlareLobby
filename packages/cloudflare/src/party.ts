@@ -71,6 +71,7 @@ export interface PartyEvent {
     | "member_left"
     | "leader_transferred"
     | "invite_created"
+    | "invite_expired"
     | "queue_started"
     | "queue_ended"
     | "dissolved";
@@ -187,7 +188,9 @@ export class PartyDurableObject extends DurableObject<Env> {
   public constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.ctx.blockConcurrencyWhile(async () => {
-      migratePartySchema(this.ctx.storage.sql);
+      this.ctx.storage.transactionSync(() =>
+        migratePartySchema(this.ctx.storage.sql),
+      );
     });
   }
 
@@ -314,13 +317,16 @@ export class PartyDurableObject extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       `INSERT INTO flarelobby_party_invites (
          party_id, player_id, token, expires_at_ms, used_at_ms, created_at
-       ) VALUES (?, ?, ?, ?, NULL, ?)`,
+       ) VALUES (?, ?, ?, ?, NULL, ?)
+       ON CONFLICT(party_id, player_id) DO UPDATE SET token = excluded.token,
+         expires_at_ms = excluded.expires_at_ms, used_at_ms = NULL, created_at = excluded.created_at`,
       this.partyName,
       invite.playerId,
       invite.token,
       expiresAtMs,
       now,
     );
+    this.bumpRevision(now);
     this.appendEvent("invite_created", now);
     this.recordProcessedCommand({
       requestId: normalized.requestId,
@@ -732,9 +738,9 @@ export class PartyDurableObject extends DurableObject<Env> {
   /** Alarm は期限切れ招待の掃除と無活動パーティーの削除を行います。 */
   public override async alarm(): Promise<void> {
     const now = Date.now();
-    this.ctx.storage.sql.exec(
+    const removed = this.ctx.storage.sql.exec(
       `DELETE FROM flarelobby_party_invites
-       WHERE party_id = ? AND (used_at_ms IS NOT NULL OR expires_at_ms <= ?)`,
+       WHERE party_id = ? AND (used_at_ms IS NOT NULL OR expires_at_ms <= ?) RETURNING used_at_ms`,
       this.partyName,
       now,
     );
@@ -745,6 +751,12 @@ export class PartyDurableObject extends DurableObject<Env> {
       state.updatedAt + DEFAULT_PARTY_IDLE_TTL_MS <= now
     ) {
       this.dissolveInternal();
+    } else if (
+      state &&
+      removed.toArray().some((row) => row["used_at_ms"] === null)
+    ) {
+      this.bumpRevision(state.updatedAt);
+      this.appendEvent("invite_expired", now);
     }
     await this.flushMembershipReleases();
   }
@@ -1241,6 +1253,15 @@ async function requireGatewayPrincipal(
 }
 
 function migratePartySchema(sql: SqlStorage): void {
+  const upgrade =
+    sql
+      .exec(
+        `SELECT 1 FROM sqlite_schema WHERE name='flarelobby_party_events' AND sql NOT LIKE '%invite_expired%'`,
+      )
+      .toArray().length > 0;
+  if (upgrade)
+    sql.exec(`DROP INDEX IF EXISTS idx_flarelobby_party_events_event;
+    ALTER TABLE flarelobby_party_events RENAME TO flarelobby_party_events_v1;`);
   sql.exec(`
     CREATE TABLE IF NOT EXISTS flarelobby_party_schema_migrations (
       version INTEGER PRIMARY KEY,
@@ -1284,7 +1305,7 @@ function migratePartySchema(sql: SqlStorage): void {
       event_id INTEGER PRIMARY KEY AUTOINCREMENT,
       type TEXT NOT NULL CHECK (type IN (
         'created', 'member_joined', 'member_left', 'leader_transferred',
-        'invite_created', 'queue_started', 'queue_ended', 'dissolved'
+        'invite_created', 'invite_expired', 'queue_started', 'queue_ended', 'dissolved'
       )),
       snapshot_json TEXT NOT NULL,
       party_revision INTEGER NOT NULL,
@@ -1303,6 +1324,9 @@ function migratePartySchema(sql: SqlStorage): void {
       created_at INTEGER NOT NULL
     );
   `);
+  if (upgrade)
+    sql.exec(`INSERT INTO flarelobby_party_events SELECT * FROM flarelobby_party_events_v1;
+    DROP TABLE flarelobby_party_events_v1;`);
 }
 
 function normalizeCreation(options: PartyCreationOptions): {

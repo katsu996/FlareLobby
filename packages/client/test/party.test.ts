@@ -473,6 +473,15 @@ describe("@flarelobby/client party", () => {
       poolKey: "game-1:season-1",
     });
     expect(party.connectionStatus).toBe("connected");
+    state.snapshot = {
+      ...state.snapshot,
+      queuedTicket: { ...party.snapshot.queuedTicket, poolId: pool.id },
+    };
+    await expect(party.cancelQueue()).resolves.toMatchObject({
+      id: "ticket-1",
+      status: "cancelled",
+    });
+    client.dispose();
   });
 
   it("dissolved イベントで購読を終了し、以降の操作を拒否する", async () => {
@@ -550,6 +559,38 @@ describe("@flarelobby/client party", () => {
 
     await party.cancelQueue({ requestId: "cancel-request" });
     expect(ticket.status).toBe("cancelled");
+  });
+
+  it("取消対象の Pool 確認中に待機し直しても新しいチケットは取り消さない", async () => {
+    const { fetch, state } = createFetch();
+    const client = createFlareLobbyClient({
+      endpoint: "https://example.test",
+      getAccessToken: () => "access-token",
+      fetch,
+      webSocket,
+    });
+    const party = await client.getParty("party-1");
+    const poolKey = "game-1:season-1:ranked-2v2:jp";
+    FakeWebSocket.instances[0]!.receive(
+      partyEvent(
+        1,
+        "queue_started",
+        baseSnapshot({
+          revision: 2,
+          queuedTicket: { ticketId: "old-ticket", poolKey },
+        }),
+      ),
+    );
+    state.snapshot = baseSnapshot({
+      revision: 4,
+      queuedTicket: { ticketId: "ticket-1", poolKey, poolId: pool.id },
+    });
+    await expect(party.cancelQueue()).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(state.ticket.status).toBe("waiting");
+    expect(party.snapshot.queuedTicket?.ticketId).toBe("ticket-1");
+    client.dispose();
   });
 
   it("待機チケットがない状態の cancelQueue は CONFLICT になる", async () => {

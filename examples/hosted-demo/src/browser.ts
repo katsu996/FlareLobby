@@ -396,8 +396,8 @@ function renderControls(): void {
   const locked = busy || client === undefined;
   guestStart.disabled = busy;
   rankedJoin.disabled = locked || activeTicket !== undefined;
-  customReady.disabled =
-    locked || activeRoom === undefined || activeMode !== "custom";
+  if (activeRoom && activeMode === "custom") renderRoom(activeRoom.snapshot);
+  else customReady.disabled = true;
   setRankedMoveButtonsDisabled(
     locked || activeMode !== "ranked" || activeRoom === undefined,
   );
@@ -494,7 +494,6 @@ async function joinRankedQueue(): Promise<void> {
     const ticket = await current.joinMatchmaking(RANKED_POOL, {
       requestId: createRequestId("ranked-ticket"),
       inputMethod: "keyboard_mouse",
-      ttlMs: 60_000,
     });
     activeTicket = ticket;
     const stopProgress = ticket.on("progress", (progress) => {
@@ -768,8 +767,10 @@ async function submitRankedMove(move: Move, resend: boolean): Promise<void> {
         },
       },
     );
+    if (activeRoom?.snapshot.room.id !== room.id) return;
     renderRankedResult(response);
     if (response.result !== null) {
+      stopRankedPolling();
       rankedResend.classList.remove("hidden");
       await refreshRating();
     }
@@ -804,6 +805,12 @@ async function refreshRankedState(matchId: string): Promise<void> {
     const response = await getClient().request<RpsResultResponse>(
       `/v1/demo/rps/matches/${encodeURIComponent(matchId)}`,
     );
+    if (
+      rankedPollTimer === undefined ||
+      activeRoom?.snapshot.room.kind !== "match" ||
+      activeRoom.snapshot.room.matchId !== matchId
+    )
+      return;
     renderRankedResult(response);
     if (response.result !== null) {
       rankedResend.classList.remove("hidden");

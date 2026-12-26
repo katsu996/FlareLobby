@@ -265,7 +265,6 @@ async function joinRankedQueue(): Promise<void> {
     const ticket = await current.joinMatchmaking(RANKED_POOL, {
       requestId: createRequestId("ranked-ticket"),
       inputMethod: "keyboard_mouse",
-      ttlMs: 60_000,
     });
     activeTicket = ticket;
     const stopProgress = ticket.on("progress", (progress) => {

@@ -42,7 +42,7 @@ const result = await client.request<{ readonly accepted: boolean }>(
 
 `idempotent: true` を指定した要求には `requestIdFactory` で生成した
 `Idempotency-Key` が付与されます。再送時は同じ `requestId` を明示できます。
-`AbortSignal` は `fetch` へそのまま伝播され、中止時は `CANCELLED` になります。
+`AbortSignal` の中止と `dispose()` はタイムアウト未設定時も内部の `fetch` へ伝播し、`CANCELLED` になります。送信済みの操作はサーバー側で完了する場合があります。
 HTTP の失敗、JSON の不正、通信例外は `FlareLobbyError` と安定したエラーコードへ
 正規化されます。
 
@@ -302,6 +302,8 @@ const unsubscribe = party.on("update", (event) => {
 `leave()`・`dissolve()` が成功すると、ハンドルはイベント購読を終了し、以降の状態変更を
 破棄します。
 
+`getParty()` で再取得したリーダーも `cancelQueue()` を使えます。`dispose()` 後のハンドル操作は `CANCELLED` になります。招待作成と期限切れでも revision が進み、失効時には `invite_expired` が届きます。
+
 リーダーは `joinRankedQueue()` でパーティー単位のランクキューへ参加します。キュー投入中は
 Party 側で構成変更が凍結され(`snapshot.queuedTicket`)、`cancelQueue()` でチケットを停止
 します。キューの進捗と成立は `joinMatchmaking()` と同じ `MatchmakingTicket` ハンドルで
@@ -338,6 +340,8 @@ WebSocket は任意の HTTP ヘッダーを付けられないため、トーク�
 以後の操作を `CANCELLED` として拒否します。
 
 ### 再接続と状態復元
+
+新規参加から 30 秒または `disconnectGracePeriodMs` の長い方までに初回接続がない場合、参加枠が解放されます。接続中に `joinToken` が失効した場合、`leave()` は有効な WebSocket から `room.renew_join_token` で短期トークンを取得し、退出を一度だけ再試行します。HTTP 側の本人確認と認可は再実行されます。作成・参加の再送でトークンが失効していれば、サーバーは現在の所属を確認して再発行します。
 
 Room Durable Object は初回接続の `room.snapshot` Payload に、参加者へ束縛された
 `resumeToken`、`resumeTokenExpiresAt`、および `resume` Handshake 情報を追加します。

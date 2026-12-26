@@ -39,6 +39,7 @@ import {
 } from "./RoomInput.js";
 import {
   assertActiveRoom,
+  assertHost,
   assertPlayerRole,
   assertWaitingRoom,
 } from "./RoomAuth.js";
@@ -157,6 +158,7 @@ export class RoomOperations {
 
     assertPlayerRole(actor.participant.kind);
 
+    if (actor.room.kind !== "custom") throw new FlareLobbyError("FORBIDDEN");
     if (
       normalized.teamId !== null &&
       !this.deps.persistence.teamExists(normalized.teamId)
@@ -239,7 +241,7 @@ export class RoomOperations {
     options: RoomTransferHostOptions,
   ): Promise<RoomOperationResult> {
     const normalized = normalizeTransferHostOptions(options);
-    const actor = await this.deps.authenticateHost(normalized);
+    const actor = await this.deps.authenticateParticipant(normalized);
     const request = normalizeOperationRequest(
       normalized.requestId,
       normalized.requestPayload,
@@ -257,6 +259,7 @@ export class RoomOperations {
       return existing;
     }
 
+    assertHost(actor);
     assertWaitingRoom(actor.room);
     const target = this.deps.persistence.readParticipantById(
       normalized.targetParticipantId,

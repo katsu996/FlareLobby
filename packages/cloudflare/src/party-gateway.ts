@@ -1,4 +1,5 @@
 import { FlareLobbyError } from "@flarelobby/core";
+import { createMatchmakingPoolKey } from "./match-pool/MatchInput.js";
 import type { AnyFlareLobbyApp } from "@flarelobby/core";
 
 import type { FlareLobbyBindings, FlareLobbyConfiguration } from "./config.js";
@@ -117,7 +118,10 @@ export async function upgradePartyEventsWebSocket<
 export async function handlePartyRequest<TEnv extends FlareLobbyBindings>(
   request: Request,
   env: TEnv,
-  configuration: Pick<FlareLobbyConfiguration<AnyFlareLobbyApp>, "inputLimits">,
+  configuration: Pick<
+    FlareLobbyConfiguration<AnyFlareLobbyApp>,
+    "inputLimits" | "matchmakingPools"
+  >,
   authenticatedRequest: AuthenticatedGatewayRequest,
 ): Promise<Response | null> {
   const parsedRoute = parsePartyRoute(new URL(request.url).pathname);
@@ -169,13 +173,18 @@ export async function handlePartyRequest<TEnv extends FlareLobbyBindings>(
         });
         return Response.json({ party }, { status: 201 });
       }
-      case "get":
-        if (request.method !== "GET") {
-          return notFound();
-        }
+      case "get": {
+        if (request.method !== "GET") return notFound();
+        const party = await partyStub.getSnapshot({ gatewayPrincipal });
+        const queued = party?.queuedTicket;
+        if (!queued) return Response.json({ party });
+        const poolId = configuration.matchmakingPools.find(
+          (pool) => createMatchmakingPoolKey(pool) === queued.poolKey,
+        )?.id;
         return Response.json({
-          party: await partyStub.getSnapshot({ gatewayPrincipal }),
+          party: { ...party, queuedTicket: { ...queued, poolId } },
         });
+      }
       case "invite": {
         if (request.method !== "POST") {
           return notFound();

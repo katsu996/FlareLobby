@@ -126,6 +126,7 @@ export class TicketQueue {
       let partyRevision: number | null = null;
       let memberIds: readonly string[] = [principal.playerId];
       const requestedParty = options.party;
+      let ticket: MatchmakingTicketRecord;
 
       try {
         if (
@@ -167,8 +168,14 @@ export class TicketQueue {
           );
         }
 
-        try {
-          this.ctx.storage.transactionSync(() => {
+        if (memberIds.length !== pool.teamSize) {
+          throw new FlareLobbyError("INVALID_PAYLOAD", {
+            message:
+              "チケットの人数は Pool の teamSize と一致する必要があります。",
+          });
+        }
+        ticket = this.ctx.storage.transactionSync(() => {
+          try {
             if (partyId !== null) {
               if (
                 !this.ctx.storage.sql
@@ -229,22 +236,63 @@ export class TicketQueue {
                 ticketId,
               );
             }
-          });
-        } catch {
-          if (
-            this.store.readActiveTicketByPlayer(principal.playerId) !==
-            undefined
-          ) {
+          } catch {
+            if (
+              this.store.readActiveTicketByPlayer(principal.playerId) !==
+              undefined
+            ) {
+              throw new FlareLobbyError("CONFLICT", {
+                message:
+                  "同じマッチングプールで有効なチケットが既に存在します。",
+              });
+            }
+
             throw new FlareLobbyError("CONFLICT", {
-              message: "同じマッチングプールで有効なチケットが既に存在します。",
+              message:
+                "パーティーの構成員の一部が既にマッチング待機中のため、キュー投入できません。",
             });
           }
+          this.store.incrementPoolRevision();
+          this.store.appendTicketEvent(
+            ticketId,
+            "creating",
+            normalized.createdAtMs,
+          );
 
-          throw new FlareLobbyError("CONFLICT", {
-            message:
-              "パーティーの構成員の一部が既にマッチング待機中のため、キュー投入できません。",
+          this.ctx.storage.sql.exec(
+            `UPDATE flarelobby_matchmaking_tickets
+         SET status = 'waiting', queued_at = ?
+         WHERE ticket_id = ?`,
+            createdAt,
+            ticketId,
+          );
+          this.store.incrementPoolRevision();
+          this.store.appendTicketEvent(
+            ticketId,
+            "waiting",
+            normalized.createdAtMs,
+          );
+
+          // チケット追加時は待機中の全体から決定論的な候補を探索します。
+          // この処理は await を挟まず SQLite 状態変更まで完了するため、候補の
+          // 重複確保が同じ Durable Object の入力ゲート内で起こりません。
+          this.search.searchAndReserveCandidatesAt(Date.now());
+          const created = this.store.readTicket(ticketId);
+
+          if (created === null) {
+            throw new FlareLobbyError("CONNECTION_FAILED");
+          }
+
+          this.store.recordProcessedCommand({
+            requestId: normalized.requestId,
+            command: "matchmaking.create",
+            playerId: principal.playerId,
+            payloadJson: normalized.requestPayloadJson,
+            resultJson: JSON.stringify(created),
+            createdAt: normalized.createdAtMs,
           });
-        }
+          return created;
+        });
       } catch (error) {
         if (partyId !== null) {
           await this.store.releaseParty(ticketId, partyId);
@@ -252,42 +300,6 @@ export class TicketQueue {
         }
         throw error;
       }
-
-      this.store.incrementPoolRevision();
-      this.store.appendTicketEvent(
-        ticketId,
-        "creating",
-        normalized.createdAtMs,
-      );
-
-      this.ctx.storage.sql.exec(
-        `UPDATE flarelobby_matchmaking_tickets
-         SET status = 'waiting', queued_at = ?
-         WHERE ticket_id = ?`,
-        createdAt,
-        ticketId,
-      );
-      this.store.incrementPoolRevision();
-      this.store.appendTicketEvent(ticketId, "waiting", normalized.createdAtMs);
-
-      // チケット追加時は待機中の全体から決定論的な候補を探索します。
-      // この処理は await を挟まず SQLite 状態変更まで完了するため、候補の
-      // 重複確保が同じ Durable Object の入力ゲート内で起こりません。
-      this.search.searchAndReserveCandidatesAt(Date.now());
-      const ticket = this.store.readTicket(ticketId);
-
-      if (ticket === null) {
-        throw new FlareLobbyError("CONNECTION_FAILED");
-      }
-
-      this.store.recordProcessedCommand({
-        requestId: normalized.requestId,
-        command: "matchmaking.create",
-        playerId: principal.playerId,
-        payloadJson: normalized.requestPayloadJson,
-        resultJson: JSON.stringify(ticket),
-        createdAt: normalized.createdAtMs,
-      });
       await this.search.synchronizeAlarm();
       await this.settlement.processPendingMatches({ observability });
       const current = this.store.readTicket(ticketId) ?? ticket;

@@ -21,6 +21,7 @@ import type {
 import { resolveRatingConfiguration } from "./rating.js";
 import type { RatingConfiguration } from "./rating.js";
 import type { MatchmakingMatchRoomOptions } from "./match-pool.js";
+import { createMatchmakingPoolKey } from "./match-pool/MatchInput.js";
 import {
   applyCorsHeaders,
   handleCorsPreflight,
@@ -894,6 +895,7 @@ function assertMatchmakingPools(
   pools: readonly MatchmakingPoolConfiguration[],
 ): void {
   const poolIds = new Set<string>();
+  const poolKeys = new Set<string>();
 
   for (const pool of pools) {
     const fields: readonly [string, unknown][] = [
@@ -942,6 +944,14 @@ function assertMatchmakingPools(
       }
     }
 
+    const key = createMatchmakingPoolKey(pool);
+    if (poolKeys.has(key)) {
+      throw new FlareLobbyConfigurationError(
+        "INVALID_MATCHMAKING_POOL",
+        `matchmakingPools の gameId / seasonId / mode / region（${key}）が重複しています。`,
+      );
+    }
+    poolKeys.add(key);
     poolIds.add(pool.id);
   }
 }

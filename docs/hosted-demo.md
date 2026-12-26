@@ -131,8 +131,7 @@ cd examples/hosted-demo
 HOSTED_DEMO_ORIGIN=http://localhost:8787 pnpm test:e2e
 ```
 
-実 Supabase での完全な導線は staging で `HOSTED_DEMO_E2E_AUTH=1` を付けて
-実行します。
+専用の staging で `HOSTED_DEMO_ORIGIN` と `HOSTED_DEMO_E2E_AUTH=1` を設定すると、招待から準備・対戦までと、ランク戦での勝敗・両者の ELO・再送後の永続値を別々に検証します。新規匿名ユーザー 4 人を作成するため、テスト用の認証設定と他の利用者が入らない Pool を使ってください。実際の CAPTCHA 操作と拒否系は別途手動で確認します。
 
 ## 保存データと削除（初期方針：最大7日）
 

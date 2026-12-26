@@ -182,6 +182,7 @@ interface NormalizedCustomRoomCreationInput {
 // RPC の公開型はアプリケーション設定の深い型引数まで展開されるため、
 // Gateway の実行境界では必要な Room 操作だけを明示した薄い契約にします。
 interface CustomRoomGatewayStub {
+  getSnapshot(): Promise<RoomSnapshot | null>;
   getProcessedCommand(requestId: string): Promise<RoomProcessedCommand | null>;
   initialize(options: RoomInitializationOptions): Promise<RoomSnapshot>;
   join(options: {
@@ -242,7 +243,15 @@ export async function createCustomRoom<
     if (existing !== null) {
       const restored = restoreExistingCreationResult<TApp>(existing, input);
 
-      if (restored.ok && restored.value.invitationCode !== null) {
+      if (!restored.ok) return restored;
+      const result = await refreshReplayToken(
+        room,
+        restored.value,
+        authenticatedRequest,
+        env.FLARE_LOBBY_TOKEN_SECRET,
+        configuration.customRooms.joinTokenTtlMs,
+      );
+      if (restored.value.invitationCode !== null) {
         await registerCustomRoomInvitation(
           env.FLARE_LOBBY_DB,
           restored.value.invitationCode,
@@ -250,7 +259,7 @@ export async function createCustomRoom<
         );
       }
 
-      return restored;
+      return { ok: true, value: result };
     }
 
     const rateLimit = await consumeRoomCreationRateLimit(
@@ -425,7 +434,22 @@ export async function joinCustomRoom<
     const existing = await room.getProcessedCommand(requestId);
 
     if (existing !== null) {
-      return restoreExistingJoinResult<TApp>(existing, roomId, payload);
+      const restored = restoreExistingJoinResult<TApp>(
+        existing,
+        roomId,
+        payload,
+      );
+      if (!restored.ok) return restored;
+      return {
+        ok: true,
+        value: await refreshReplayToken(
+          room,
+          restored.value,
+          authenticatedRequest,
+          env.FLARE_LOBBY_TOKEN_SECRET,
+          configuration.customRooms.joinTokenTtlMs,
+        ),
+      };
     }
 
     const joined = await room.join({
@@ -830,6 +854,45 @@ function scopeRoomRequestId(
   requestId: RequestId,
 ): string {
   return `custom-room:${principalId}:${roomId}:${requestId}`;
+}
+
+async function refreshReplayToken<
+  T extends {
+    roomId: string;
+    joinToken: string;
+    participantId?: string;
+    role?: RoomParticipantRole;
+  },
+>(
+  room: CustomRoomGatewayStub,
+  result: T,
+  auth: AuthenticatedGatewayRequest,
+  secret: string,
+  ttlMs = DEFAULT_JOIN_TOKEN_TTL_MS,
+): Promise<T> {
+  const { roomId, participantId, role } = result;
+  if (!participantId || !role) throw new FlareLobbyError("CONFLICT");
+  const binding = { principal: auth.principal, roomId, participantId, role };
+  if ((await verifyJoinToken(secret, result.joinToken, binding)).ok)
+    return result;
+  const snapshot = await room.getSnapshot();
+  if (
+    !snapshot ||
+    snapshot.state.status === "finished" ||
+    !snapshot.participants.some(
+      (p) =>
+        p.id === participantId &&
+        p.kind === role &&
+        p.player.id === auth.principal.playerId,
+    )
+  )
+    throw new FlareLobbyError("FORBIDDEN");
+  const renewed = await issueJoinToken(secret, {
+    ...binding,
+    expiresAt: Date.now() + ttlMs,
+  });
+  if (!renewed.ok) throw renewed.error;
+  return { ...result, joinToken: renewed.value, snapshot };
 }
 
 function restoreExistingJoinResult<TApp extends AnyFlareLobbyApp>(

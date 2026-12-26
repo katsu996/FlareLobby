@@ -19,6 +19,7 @@ import {
   registerTeamMatchResult,
 } from "./rating.js";
 import type { MatchResultRegistrationInput } from "./rating.js";
+import { createMatchmakingPoolKey } from "./match-pool/MatchInput.js";
 import {
   authorizeGatewayOperation,
   createErrorResponse,
@@ -179,7 +180,7 @@ export async function handleMatchmakingRequest<
     }
 
     const ticket = await poolStub.getTicket(route.ticketId);
-    if (ticket === null) {
+    if (ticket === null || ticket.pool.id !== route.poolId) {
       return createErrorResponse(
         new FlareLobbyError("CONFLICT", {
           message: "存在しないマッチングチケットです。",
@@ -390,7 +391,7 @@ async function createTicket<TApp extends AnyFlareLobbyApp>(
   const options = {
     gatewayPrincipal: authenticatedRequest.gatewayPrincipal,
     requestId,
-    rating,
+    rating: Math.round(rating),
     ratingConfiguration: poolConfiguration.rating ?? {},
     ...(region === undefined ? {} : { region }),
     ...(inputMethod === undefined ? {} : { inputMethod }),
@@ -847,15 +848,6 @@ function createRoomWebSocketUrl(request: Request, roomId: string): string {
   );
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.toString();
-}
-
-function createMatchmakingPoolKey(pool: MatchmakingPool): string {
-  const fields = [pool.gameId, pool.seasonId, pool.mode, pool.region];
-  /* istanbul ignore next -- プール設定は起動時に検証済みのため、空欄は起きない防御です。 */
-  if (!fields.every(isNonEmptyString)) {
-    throw new FlareLobbyError("INVALID_PAYLOAD");
-  }
-  return fields.map((field) => encodeURIComponent(field)).join(":");
 }
 
 function decodePathSegments(pathname: string): string[] | null {
