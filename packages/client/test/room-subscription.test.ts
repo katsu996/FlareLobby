@@ -253,6 +253,20 @@ describe("Room の状態購読と自動再接続", () => {
     expect(room.snapshot.revision).toBe(1);
   });
 
+  it("履歴を超える切断から完全 Snapshot で復旧する", async () => {
+    const client = createClient(vi.fn(async () => creationResponse()));
+    const room = await client.createCustomRoom();
+    const first = FakeWebSocket.instances[0]!;
+    first.receive(snapshotEvent(0, { resumeToken: "resume-token" }));
+    first.close(1006);
+    await vi.advanceTimersByTimeAsync(100);
+    FakeWebSocket.instances[1]!.receive(
+      snapshotEvent(300, { resumeToken: "resume-token" }),
+    );
+    expect(room.snapshot.revision).toBe(300);
+    expect(room.connectionStatus).toBe("connected");
+  });
+
   it("切断後に指数バックオフで再接続し、resumeTokenと最終revisionを送る", async () => {
     const client = createClient(vi.fn(async () => creationResponse()));
     const room = await client.createCustomRoom();

@@ -126,13 +126,8 @@ export async function handlePartyRequest<TEnv extends FlareLobbyBindings>(
   }
 
   try {
-    // 作成時は Gateway の入口で新しい Party ID を発行します。
-    // 既存パーティーへの操作は URL 中の partyId をそのまま使います。
-    const partyStub = env.FLARE_LOBBY_PARTIES.getByName(
-      parsedRoute.action === "create"
-        ? `party_${crypto.randomUUID()}`
-        : (parsedRoute.partyId ?? ""),
-    ) as unknown as PartyGatewayStub;
+    if (parsedRoute.action === "create" && request.method !== "POST")
+      return notFound();
     const gatewayPrincipal = authenticatedRequest.gatewayPrincipal;
     const body =
       request.method === "POST"
@@ -142,11 +137,24 @@ export async function handlePartyRequest<TEnv extends FlareLobbyBindings>(
           )
         : {};
 
+    let partyId = parsedRoute.partyId;
+    if (parsedRoute.action === "create") {
+      // 応答を失っても同じ主体・requestId の作成は同じ DO に届く。
+      const key = JSON.stringify([
+        authenticatedRequest.principal.playerId,
+        readRequiredString(body, "requestId"),
+      ]);
+      const digest = await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(key),
+      );
+      partyId = `party_${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+    }
+    const partyStub = env.FLARE_LOBBY_PARTIES.getByName(
+      partyId!,
+    ) as unknown as PartyGatewayStub;
     switch (parsedRoute.action) {
       case "create": {
-        if (request.method !== "POST") {
-          return notFound();
-        }
         const party = await partyStub.createParty({
           gatewayPrincipal,
           requestId: readRequiredString(body, "requestId"),

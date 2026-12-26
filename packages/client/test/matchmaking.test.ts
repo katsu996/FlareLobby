@@ -448,42 +448,56 @@ describe("@flarelobby/client matchmaking", () => {
     ).toHaveLength(0);
   });
 
-  it("dispose 中に joinMatchmaking が継続しても後から Ticket や接続を登録しない", async () => {
-    let resolveCreate!: (response: Response) => void;
-    const createResponse = new Promise<Response>((resolve) => {
-      resolveCreate = resolve;
-    });
-    const fetch: FetchImplementation = vi.fn(async (input) => {
-      if (input.toString().endsWith("/tickets")) {
-        return createResponse;
-      }
-      throw new Error(`unexpected request: ${input.toString()}`);
-    });
-    const client = createFlareLobbyClient({
-      endpoint: "https://example.test",
-      getAccessToken: () => "access-token",
-      fetch,
-      webSocket,
-      requestIdFactory: () => "request-disposed-join",
-    });
-    const joining = client.joinMatchmaking(pool);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+  it.each(["joinMatchmaking", "getMatchmakingTicket"] as const)(
+    "dispose 中に %s が継続しても後から Ticket や接続を登録しない",
+    async (operation) => {
+      let resolveCreate!: (response: Response) => void;
+      const createResponse = new Promise<Response>((resolve) => {
+        resolveCreate = resolve;
+      });
+      const fetch: FetchImplementation = vi.fn(async (input) => {
+        if (
+          input
+            .toString()
+            .endsWith(
+              operation === "joinMatchmaking"
+                ? "/tickets"
+                : "/tickets/ticket-1",
+            )
+        ) {
+          return createResponse;
+        }
+        throw new Error(`unexpected request: ${input.toString()}`);
+      });
+      const client = createFlareLobbyClient({
+        endpoint: "https://example.test",
+        getAccessToken: () => "access-token",
+        fetch,
+        webSocket,
+        requestIdFactory: () => "request-disposed-join",
+      });
+      const joining =
+        operation === "joinMatchmaking"
+          ? client.joinMatchmaking(pool)
+          : client.getMatchmakingTicket(pool.id, "ticket-1");
+      await new Promise((resolve) => setTimeout(resolve, 0));
 
-    client.dispose();
-    await expect(joining).rejects.toMatchObject({ code: "CANCELLED" });
+      client.dispose();
+      await expect(joining).rejects.toMatchObject({ code: "CANCELLED" });
 
-    resolveCreate(Response.json({ ticket: waitingTicket() }));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+      resolveCreate(Response.json({ ticket: waitingTicket() }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(FakeWebSocket.instances).toHaveLength(0);
-    expect(
-      vi
-        .mocked(fetch)
-        .mock.calls.filter(([input]) =>
-          /\/(?:cancel|leave)$/u.test(input.toString()),
-        ),
-    ).toHaveLength(0);
-  });
+      expect(FakeWebSocket.instances).toHaveLength(0);
+      expect(
+        vi
+          .mocked(fetch)
+          .mock.calls.filter(([input]) =>
+            /\/(?:cancel|leave)$/u.test(input.toString()),
+          ),
+      ).toHaveLength(0);
+    },
+  );
 
   it("dispose 中に findMatch の WebSocket 接続が完了しても waiter を残さない", async () => {
     FakeWebSocket.autoOpen = false;

@@ -233,7 +233,6 @@ const unsubscribeStatus = room.onStatusChange((status) => {
 
 ```ts
 const ticket = await client.joinMatchmaking("ranked-1v1", {
-  rating: 1500,
   inputMethod: "keyboard_mouse",
 });
 
@@ -306,7 +305,7 @@ const unsubscribe = party.on("update", (event) => {
 リーダーは `joinRankedQueue()` でパーティー単位のランクキューへ参加します。キュー投入中は
 Party 側で構成変更が凍結され(`snapshot.queuedTicket`)、`cancelQueue()` でチケットを停止
 します。キューの進捗と成立は `joinMatchmaking()` と同じ `MatchmakingTicket` ハンドルで
-扱えます。単独での参加も `joinMatchmaking(pool, { partyId })` として利用できます。
+扱えます。作成時の構成員は `party.snapshot.queuedTicket` の `ticketId` を受け取った時点で `await client.getMatchmakingTicket(poolId, ticketId)` を呼び、各自の `ticket.waitForMatch()` で接続します。成立直後に `queuedTicket` は消えるので、通知を受けた段階で ID を保存してください。キャンセルは作成者だけが行えます。
 
 ### 再接続と状態復元
 

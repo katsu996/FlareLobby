@@ -365,65 +365,35 @@ export function selectMatchCandidates(
     .sort(compareSearchTickets);
   const selected: MatchmakingCandidateEvaluation[] = [];
   const selectedTicketIds = new Set<string>();
-  let evaluatedCount = 0;
-
-  while (selected.length < Math.min(maxMatches, policy.maxMatchesPerSearch)) {
-    let best: MatchmakingCandidateEvaluation | null = null;
-
-    outer: for (
-      let firstIndex = 0;
-      firstIndex < orderedTickets.length;
-      firstIndex += 1
-    ) {
-      const first = orderedTickets[firstIndex]!;
-
-      if (selectedTicketIds.has(first.id)) {
-        continue;
-      }
-
-      for (
-        let secondIndex = firstIndex + 1;
-        secondIndex < orderedTickets.length;
-        secondIndex += 1
-      ) {
-        if (evaluatedCount >= policy.maxCandidatesPerSearch) {
-          break outer;
-        }
-
-        const second = orderedTickets[secondIndex]!;
-
-        if (selectedTicketIds.has(second.id)) {
-          continue;
-        }
-
-        evaluatedCount += 1;
-        const evaluation = evaluateNormalizedMatchCandidate(
-          nowMs,
-          policy,
-          first,
-          second,
-        );
-
-        if (
-          evaluation !== null &&
-          (best === null || compareMatchCandidateQuality(evaluation, best) < 0)
-        ) {
-          best = evaluation;
-        }
-      }
+  // 古いチケット同士だけで探索予算を使い切らず、全域の近接レートから評価する。
+  const ranked = orderedTickets
+    .map((ticket) => ({
+      ticket,
+      rating: averageMemberRating(getSearchTicketPlayers(ticket)),
+    }))
+    .sort((a, b) => a.rating - b.rating);
+  const candidates: MatchmakingCandidateEvaluation[] = [];
+  let remaining = policy.maxCandidatesPerSearch;
+  outer: for (let gap = 1; gap < ranked.length; gap++) {
+    for (let i = 0; i + gap < ranked.length; i++) {
+      if (remaining-- === 0) break outer;
+      const evaluation = evaluateNormalizedMatchCandidate(
+        nowMs,
+        policy,
+        ranked[i]!.ticket,
+        ranked[i + gap]!.ticket,
+      );
+      if (evaluation !== null) candidates.push(evaluation);
     }
-
-    if (best === null) {
+  }
+  for (const evaluation of candidates.sort(compareMatchCandidateQuality)) {
+    const [first, second] = evaluation.candidate.ticketIds;
+    if (selectedTicketIds.has(first) || selectedTicketIds.has(second)) continue;
+    selected.push(evaluation);
+    selectedTicketIds.add(first);
+    selectedTicketIds.add(second);
+    if (selected.length >= Math.min(maxMatches, policy.maxMatchesPerSearch))
       break;
-    }
-
-    selected.push(best);
-    selectedTicketIds.add(best.candidate.ticketIds[0]);
-    selectedTicketIds.add(best.candidate.ticketIds[1]);
-
-    if (evaluatedCount >= policy.maxCandidatesPerSearch) {
-      break;
-    }
   }
 
   return Object.freeze(selected);

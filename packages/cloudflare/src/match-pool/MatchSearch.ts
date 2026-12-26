@@ -158,9 +158,17 @@ export class MatchSearch {
            AND next_attempt_at IS NOT NULL`,
       )
       .one().nextAttemptAt;
-    const nextValues = [nextExpiry, nextSearchAt, nextMatchAttemptAt].filter(
-      (value): value is number => value !== null,
-    );
+    const nextRelease = this.ctx.storage.sql
+      .exec<{ at: number | null }>(
+        "SELECT MIN(retry_at) AS at FROM flarelobby_queue_releases",
+      )
+      .one().at;
+    const nextValues = [
+      nextExpiry,
+      nextSearchAt,
+      nextMatchAttemptAt,
+      nextRelease,
+    ].filter((value): value is number => value !== null);
     const current = await this.ctx.storage.getAlarm();
 
     if (nextValues.length === 0) {

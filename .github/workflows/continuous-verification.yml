@@ -53,13 +53,15 @@ jobs:
             packages/testing/coverage
             packages/cloudflare/coverage
             examples/local-demo/coverage
+            examples/hosted-demo/coverage
+            templates/supabase/coverage
           if-no-files-found: warn
           retention-days: 14
       - name: Upload coverage to Codecov
         if: ${{ !cancelled() }}
         uses: codecov/codecov-action@v5
         with:
-          files: packages/core/coverage/lcov.info,packages/client/coverage/lcov.info,packages/testing/coverage/lcov.info,packages/cloudflare/coverage/lcov.info,examples/local-demo/coverage/lcov.info
+          files: packages/core/coverage/lcov.info,packages/client/coverage/lcov.info,packages/testing/coverage/lcov.info,packages/cloudflare/coverage/lcov.info,examples/local-demo/coverage/lcov.info,examples/hosted-demo/coverage/lcov.info,templates/supabase/coverage/lcov.info
           fail_ci_if_error: false
           verbose: true
         env:
@@ -82,6 +84,9 @@ jobs:
 
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
+
+      - name: Verify hosted demo invitation E2E
+        run: pnpm test:e2e
 
       - name: Verify independent consumer project E2E
         run: pnpm check:consumer

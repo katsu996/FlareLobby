@@ -45,6 +45,68 @@ interface TestMember {
 }
 
 describe("Party Durable Object", () => {
+  it("最後の1枠を同時に受諾しても一方だけが所属する", async () => {
+    const stub = env.FLARE_LOBBY_PARTIES.getByName(newPartyId());
+    const leader = await createGatewayPrincipal(crypto.randomUUID());
+    await stub.createParty({
+      gatewayPrincipal: leader,
+      requestId: crypto.randomUUID(),
+      maxPartySize: 2,
+    });
+    const requests = await Promise.all(
+      [0, 1].map(async () => {
+        const id = crypto.randomUUID();
+        const invite = await stub.inviteMember({
+          gatewayPrincipal: leader,
+          requestId: crypto.randomUUID(),
+          playerId: `${id}-player`,
+        });
+        return {
+          gatewayPrincipal: await createGatewayPrincipal(id),
+          requestId: crypto.randomUUID(),
+          token: invite.token,
+        };
+      }),
+    );
+    const results = await Promise.allSettled(
+      requests.map((request) => stub.acceptInvite(request)),
+    );
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(
+      (await stub.getSnapshot({ gatewayPrincipal: leader }))?.members,
+    ).toHaveLength(2);
+    const rejected =
+      requests[results.findIndex((r) => r.status === "rejected")]!;
+    await env.FLARE_LOBBY_PARTIES.getByName(newPartyId()).createParty(rejected);
+  });
+  it("所属確保直後の中断を Alarm が補償し、別の Party へ参加できる", async () => {
+    const partyId = newPartyId();
+    const id = crypto.randomUUID();
+    const playerId = `${id}-player`;
+    const registry = env.FLARE_LOBBY_PARTY_MEMBERSHIPS.getByName(playerId);
+    expect(await registry.claim(playerId, null, partyId)).toBe(true);
+    const stub = env.FLARE_LOBBY_PARTIES.getByName(partyId);
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO flarelobby_party_releases (player_id) VALUES (?)",
+        playerId,
+      );
+      await instance.alarm!();
+      expect(
+        state.storage.sql
+          .exec("SELECT * FROM flarelobby_party_releases")
+          .toArray(),
+      ).toEqual([]);
+    });
+    const party = await env.FLARE_LOBBY_PARTIES.getByName(
+      newPartyId(),
+    ).createParty({
+      gatewayPrincipal: await createGatewayPrincipal(id),
+      requestId: crypto.randomUUID(),
+    });
+    expect(party.members[0]?.playerId).toBe(playerId);
+  });
+
   it("パーティーを作成し、作成者をリーダーへ登録する", async () => {
     const partyId = newPartyId();
     const stub = env.FLARE_LOBBY_PARTIES.getByName(partyId);
@@ -245,10 +307,22 @@ describe("Party Durable Object", () => {
 
     // メンバー数が 2 未満になった時点で自動解散します。
     const lastMember = await createGatewayPrincipal(members[0]!.principalId);
+    expect(
+      (await stub.getEvents({ gatewayPrincipal: lastMember })).at(-1)?.snapshot,
+    ).toEqual(afterLeaderLeave);
     const dissolved = await stub.leaveParty({
       gatewayPrincipal: lastMember,
     });
     expect(dissolved).toBeNull();
+    await runInDurableObject(stub, (_, state) => {
+      expect(
+        state.storage.sql
+          .exec(
+            "SELECT type FROM flarelobby_party_events ORDER BY event_id DESC LIMIT 1",
+          )
+          .one()["type"],
+      ).toBe("dissolved");
+    });
 
     // 解散後は存在しないパーティーとして扱われます。
     const outsider = await createGatewayPrincipal(
@@ -521,12 +595,29 @@ describe("Party Durable Object", () => {
       token: invite.token,
     });
 
+    const ticketId = `ticket_${crypto.randomUUID()}`;
     await stub.beginQueueTicket({
       gatewayPrincipal: leader,
-      ticketId: `ticket_${crypto.randomUUID()}`,
+      ticketId,
       poolKey: `pool_${crypto.randomUUID()}`,
     });
-
+    expect(
+      await errorOf(
+        stub.transferLeadership({
+          gatewayPrincipal: leader,
+          requestId: crypto.randomUUID(),
+          playerId: `${memberPrincipalId}-player`,
+        }),
+      ),
+    ).toBe("CONFLICT");
+    expect(
+      await errorOf(stub.dissolveParty({ gatewayPrincipal: leader })),
+    ).toBe("CONFLICT");
+    expect(
+      (await stub.getSnapshot({ gatewayPrincipal: leader }))?.queuedTicket
+        ?.ticketId,
+    ).toBe(ticketId);
+    await stub.endQueueTicket({ ticketId });
     const requestId = `request-${crypto.randomUUID()}`;
     const dissolved = await stub.dissolveParty({
       gatewayPrincipal: leader,
@@ -1143,14 +1234,6 @@ describe("Party 追加の分岐", () => {
         ),
       ),
     ).toBe("CONNECTION_FAILED");
-
-    // 空スナップショットの組み立ても直接呼ぶ。
-    const empty = await runInDurableObject(
-      stub,
-      async (instance: PartyDurableObject) =>
-        (instance as unknown as { emptySnapshot(): unknown }).emptySnapshot(),
-    );
-    expect(empty).toMatchObject({ members: [] });
   });
 
   it("既存メンバーへの招待は CONFLICT になる", async () => {

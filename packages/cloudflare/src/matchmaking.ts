@@ -37,7 +37,6 @@ import {
 import type { FlareLobbyObservabilityContext } from "./observability.js";
 import type {
   MatchPoolGatewayStub,
-  MatchmakingMatchIntent,
   MatchmakingTicketRecord,
 } from "./match-pool.js";
 
@@ -188,7 +187,11 @@ export async function handleMatchmakingRequest<
       );
     }
 
-    if (!ownsTicket(ticket, authenticatedRequest.principal)) {
+    if (
+      route.action === "cancel"
+        ? ticket.player.id !== authenticatedRequest.principal.playerId
+        : !canReadTicket(ticket, authenticatedRequest.principal)
+    ) {
       return createErrorResponse(new FlareLobbyError("FORBIDDEN"));
     }
 
@@ -301,7 +304,7 @@ export async function upgradeMatchmakingTicketWebSocket<
     if (ticket === null) {
       return createErrorResponse(new FlareLobbyError("CONFLICT"));
     }
-    if (!ownsTicket(ticket, authenticatedRequest.value.principal)) {
+    if (!canReadTicket(ticket, authenticatedRequest.value.principal)) {
       return createErrorResponse(new FlareLobbyError("FORBIDDEN"));
     }
 
@@ -351,17 +354,24 @@ async function createTicket<TApp extends AnyFlareLobbyApp>(
   );
   const expiresAt = readOptionalExpiry(body.value["expiresAt"]);
   const ttlMs = readOptionalNumber(body.value["ttlMs"]);
-  const requestedRating = readRating(body.value["rating"]);
-  const rating =
-    requestedRating ??
-    (
-      await getStoredRating(
-        env.FLARE_LOBBY_DB,
-        pool,
-        authenticatedRequest.principal.playerId,
-        poolConfiguration.rating,
-      )
-    ).value;
+  // 旧 SDK の指定は形式だけ検証し、検索レートにはサーバーの値だけを使う。
+  const suppliedRating = body.value["rating"];
+  if (
+    suppliedRating !== undefined &&
+    !Number.isSafeInteger(
+      isRecord(suppliedRating) ? suppliedRating["value"] : suppliedRating,
+    )
+  ) {
+    throw new FlareLobbyError("INVALID_PAYLOAD");
+  }
+  const rating = (
+    await getStoredRating(
+      env.FLARE_LOBBY_DB,
+      pool,
+      authenticatedRequest.principal.playerId,
+      poolConfiguration.rating,
+    )
+  ).value;
   const requestedPartyId = readOptionalString(body.value["partyId"]);
   if (requestedPartyId !== undefined) {
     const partyStub = env.FLARE_LOBBY_PARTIES.getByName(requestedPartyId);
@@ -381,6 +391,7 @@ async function createTicket<TApp extends AnyFlareLobbyApp>(
     gatewayPrincipal: authenticatedRequest.gatewayPrincipal,
     requestId,
     rating,
+    ratingConfiguration: poolConfiguration.rating ?? {},
     ...(region === undefined ? {} : { region }),
     ...(inputMethod === undefined ? {} : { inputMethod }),
     ...(inputMode === undefined ? {} : { inputMode }),
@@ -525,17 +536,16 @@ async function registerGatewayMatchResult<TApp extends AnyFlareLobbyApp>(
         );
       }
 
-      const teamIds = await resolveMatchTeamIds(env, intent.result!, [
-        ...playerAIds,
-        ...playerBIds,
-      ]);
+      const [teamAId, teamBId] = intent.teamIds ?? [];
+      if (!teamAId || !teamBId || teamAId === teamBId)
+        throw new FlareLobbyError("CONFLICT");
       return registerTeamMatchResult(
         env.FLARE_LOBBY_DB,
         pool,
         {
           ...input,
-          teamAId: teamIds.teamAId,
-          teamBId: teamIds.teamBId,
+          teamAId,
+          teamBId,
           playerAIds,
           playerBIds,
         },
@@ -557,63 +567,31 @@ function getTicketPlayerIds(
   return ticket.players?.map((member) => member.id) ?? [ticket.player.id];
 }
 
-/** 成立済み Room の参加者割当から、slot A/B のチーム ID を復元します。 */
-async function resolveMatchTeamIds(
-  env: FlareLobbyBindings,
-  result: MatchmakingMatchIntent["result"] & object,
-  participantIds: readonly string[],
-): Promise<{ readonly teamAId: string; readonly teamBId: string }> {
-  const roomStub = env.FLARE_LOBBY_ROOMS.getByName(
-    result.room.id,
-  ) as unknown as MatchRoomGatewayStub;
-  const snapshot = await roomStub.getSnapshot();
-  if (snapshot === null) {
-    throw new FlareLobbyError("CONFLICT");
-  }
-
-  const teamByPlayer = new Map<string, string>();
-  for (const participant of snapshot.participants) {
-    if (participant.kind === "player" && participant.teamId !== null) {
-      teamByPlayer.set(participant.player.id, participant.teamId);
-    }
-  }
-
-  let teamAId: string | null = null;
-  let teamBId: string | null = null;
-  const half = participantIds.length / 2;
-  for (const [index, playerId] of participantIds.entries()) {
-    const teamId = teamByPlayer.get(playerId);
-    if (teamId === undefined) {
-      throw new FlareLobbyError("CONFLICT");
-    }
-    if (index < half) {
-      teamAId ??= teamId;
-      if (teamAId !== teamId) throw new FlareLobbyError("CONFLICT");
-    } else {
-      teamBId ??= teamId;
-      if (teamBId !== teamId) throw new FlareLobbyError("CONFLICT");
-    }
-  }
-
-  if (teamAId === null || teamBId === null || teamAId === teamBId) {
-    throw new FlareLobbyError("CONFLICT");
-  }
-
-  return { teamAId, teamBId };
-}
-
 async function createMatchRoomConnection(
   request: Request,
   env: FlareLobbyBindings,
   authenticatedRequest: AuthenticatedGatewayRequest,
   ticket: Extract<MatchmakingTicketRecord, { readonly status: "matched" }>,
 ): Promise<MatchmakingRoomConnection> {
-  const index = ticket.result.candidate.ticketIds.indexOf(ticket.id);
-  if (index < 0) {
+  const room = env.FLARE_LOBBY_ROOMS.getByName(
+    ticket.result.room.id,
+  ) as unknown as MatchRoomGatewayStub;
+  const snapshot = await room.getSnapshot();
+  if (
+    snapshot === null ||
+    snapshot.room.kind !== "match" ||
+    snapshot.room.id !== ticket.result.room.id ||
+    snapshot.room.matchId !== ticket.result.matchId ||
+    !ticket.result.candidate.ticketIds.includes(ticket.id)
+  ) {
     throw new FlareLobbyError("CONFLICT");
   }
-
-  const participantId = `participant_${ticket.result.matchId}_${index + 1}`;
+  const participantId = snapshot.participants.find(
+    (p) =>
+      p.kind === "player" &&
+      p.player.id === authenticatedRequest.principal.playerId,
+  )?.id;
+  if (participantId === undefined) throw new FlareLobbyError("FORBIDDEN");
   const joinToken = await issueJoinToken(env.FLARE_LOBBY_TOKEN_SECRET, {
     principal: authenticatedRequest.principal,
     roomId: ticket.result.room.id,
@@ -623,19 +601,6 @@ async function createMatchRoomConnection(
   });
   if (!joinToken.ok) {
     throw joinToken.error;
-  }
-
-  const room = env.FLARE_LOBBY_ROOMS.getByName(
-    ticket.result.room.id,
-  ) as unknown as MatchRoomGatewayStub;
-  const snapshot = await room.getSnapshot();
-  if (
-    snapshot === null ||
-    snapshot.room.kind !== "match" ||
-    snapshot.room.id !== ticket.result.room.id ||
-    snapshot.room.matchId !== ticket.result.matchId
-  ) {
-    throw new FlareLobbyError("CONFLICT");
   }
 
   return {
@@ -797,21 +762,6 @@ function readRequestId(request: Request, body: JsonObject): string | null {
       : null;
 }
 
-function readRating(
-  value: unknown,
-): number | { readonly value: number } | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (isFiniteNumber(value)) {
-    return value;
-  }
-  if (isRecord(value) && isFiniteNumber(value["value"])) {
-    return { value: value["value"] };
-  }
-  throw new FlareLobbyError("INVALID_PAYLOAD");
-}
-
 interface MatchResultPayload {
   readonly resultId: string;
   readonly matchId: string;
@@ -872,11 +822,11 @@ function readOptionalJsonObject(value: unknown): JsonObject | undefined {
   return value;
 }
 
-function ownsTicket(
+function canReadTicket(
   ticket: MatchmakingTicketRecord,
   principal: Principal,
 ): boolean {
-  return ticket.player.id === principal.playerId;
+  return getTicketPlayerIds(ticket).includes(principal.playerId);
 }
 
 function samePoolValue(value: unknown, pool: MatchmakingPool): boolean {

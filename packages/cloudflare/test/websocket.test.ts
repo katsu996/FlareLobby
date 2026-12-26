@@ -865,6 +865,7 @@ async function initializeDirectRoom(
   roomId: string,
   overrides: {
     disconnectGracePeriodMs?: number;
+    visibility?: "public" | "unlisted";
     participants?: RoomInitializationOptions["participants"];
   } = {},
 ): Promise<void> {
@@ -873,7 +874,7 @@ async function initializeDirectRoom(
       id: roomId,
       kind: "custom",
       invitationCode: "4F9K2D",
-      visibility: "unlisted",
+      visibility: overrides.visibility ?? "unlisted",
       settings: {},
       metadata: {},
     },
@@ -1179,7 +1180,10 @@ describe("Room Durable Object の WebSocket Upgrade とハンドラ検証", () =
   it("猶予期限切れの再開を拒否し、ホスト単独の Room を閉鎖する", async () => {
     const roomId = `room-ws-grace-expired-${crypto.randomUUID()}`;
     const principalId = `principal-grace-expired-${crypto.randomUUID()}`;
-    await initializeDirectRoom(roomId, { disconnectGracePeriodMs: 0 });
+    await initializeDirectRoom(roomId, {
+      disconnectGracePeriodMs: 0,
+      visibility: "public",
+    });
     const joinToken = await issuePlayerJoinToken({
       roomId,
       participantId: "participant-host",
@@ -1206,6 +1210,13 @@ describe("Room Durable Object の WebSocket Upgrade とハンドラ検証", () =
     expect(snapshot?.state.status).toBe("finished");
     expect(snapshot?.participants).toEqual([]);
 
+    expect(
+      await env.FLARE_LOBBY_DB.prepare(
+        "SELECT state,player_count FROM flarelobby_custom_room_index WHERE room_id=?",
+      )
+        .bind(roomId)
+        .first(),
+    ).toMatchObject({ state: "finished", player_count: 0 });
     // 閉鎖済み Room への再開は ROOM_FINISHED で拒否される。
     const expired = await fetchUpgrade(roomId, resumeToken);
     expect(expired.status).toBe(400);

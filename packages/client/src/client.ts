@@ -201,6 +201,12 @@ export interface FlareLobbyClient<
     pool: MatchmakingPoolReference,
     options?: MatchmakingJoinOptions,
   ): Promise<MatchmakingTicket<TApp>>;
+  /** 成立待ち・成立済みのパーティーチケットを構成員として購読します。 */
+  getMatchmakingTicket(
+    poolId: string,
+    ticketId: string,
+    options?: MatchmakingTicketRequestOptions,
+  ): Promise<MatchmakingTicket<TApp>>;
   findMatch(
     pool: MatchmakingPoolReference,
     options?: MatchmakingJoinOptions,
@@ -705,6 +711,14 @@ class FlareLobbyClientImpl<
     options: MatchmakingJoinOptions = {},
   ): Promise<MatchmakingTicket<TApp>> {
     return this.matchmakingApi.joinMatchmaking(pool, options);
+  }
+
+  public getMatchmakingTicket(
+    poolId: string,
+    ticketId: string,
+    options?: MatchmakingTicketRequestOptions,
+  ) {
+    return this.matchmakingApi.getMatchmakingTicket(poolId, ticketId, options);
   }
 
   public findMatch(

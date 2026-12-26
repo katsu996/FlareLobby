@@ -481,6 +481,15 @@ describe("検索幅と候補選択の境界", () => {
     expect(() => getMatchmakingSearchWidth(undefined, 1.5)).toThrow(RangeError);
   });
 
+  it.each([129, 256])("%i 件で末尾の2枚だけが成立可能でも探索できる", (n) => {
+    const tickets = Array.from({ length: n }, (_, i) =>
+      ticket(`t${i}`, i >= n - 2 ? 30000 : 100 * i, NOW - n + i),
+    );
+    const candidates = selectMatchCandidates(tickets, { now: NOW });
+    expect(candidates.map((c) => c.candidate.ticketIds)).toEqual([
+      [`t${n - 2}`, `t${n - 1}`],
+    ]);
+  });
   it("maxMatches と評価上限で探索を打ち切る", () => {
     const tickets = [
       ticket("a", 1_500),

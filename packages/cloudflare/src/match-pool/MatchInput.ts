@@ -36,8 +36,8 @@ import type {
   NormalizedCancellation,
 } from "./MatchTypes.js";
 
-/** チケットの既定の待機期限です。設定がない場合は 1 分後に期限切れにします。 */
-export const DEFAULT_MATCHMAKING_TICKET_TTL_MS = 60_000;
+/** 60 秒後の最終検索段階にも待機時間を設けます。 */
+export const DEFAULT_MATCHMAKING_TICKET_TTL_MS = 90_000;
 
 /** 成立処理の一時的な RPC 失敗に対する初回再試行待ち時間です。 */
 export const DEFAULT_MATCHMAKING_MATCH_RETRY_DELAY_MS = 1_000;
@@ -206,7 +206,7 @@ export function parseTicketMembers(
 }
 
 /** チケットの構成員 ID 一覧を返します。1 人チケットは所有者のみです。 */
-function getTicketMemberIds(row: TicketRow): readonly string[] {
+export function getTicketMemberIds(row: TicketRow): readonly string[] {
   return row.membersJson === null
     ? [row.playerId]
     : parseTicketMembers(row.membersJson).map((member) => member.id);
@@ -567,8 +567,6 @@ export function normalizeCreation(
       ? requestedParty["partyId"]
       : null;
   const createdAtMs = Date.now();
-  const expiresAtProvided =
-    options["expiresAt"] !== undefined || options["ttlMs"] !== undefined;
   const expiresAtMs = normalizeExpiresAt(
     options["expiresAt"],
     options["ttlMs"],
@@ -576,12 +574,17 @@ export function normalizeCreation(
   );
   const requestPayload: JsonObject = {
     poolKey: createMatchmakingPoolKey(toPool(pool)),
-    rating,
+    // 再送までに D1 のレートが変化しても同一要求として扱う。
+    ...(options.ratingConfiguration === undefined ? { rating } : {}),
     region,
     inputMethod,
     searchAttributes,
     ...(partyId === null ? {} : { partyId }),
-    ...(expiresAtProvided ? { expiresAtMs } : {}),
+    ...(options.ttlMs !== undefined
+      ? { ttlMs: options.ttlMs }
+      : options.expiresAt !== undefined
+        ? { expiresAtMs }
+        : {}),
   };
 
   return {

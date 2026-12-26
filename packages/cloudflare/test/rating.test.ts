@@ -1016,6 +1016,42 @@ describe("レーティング版競合", () => {
     ).rejects.toMatchObject({ code: "CONFLICT" });
   });
 
+  it.each([6, 7, 10])(
+    "%i 人ずつの版をまとめて検証し、異なる構成の再送だけを拒否する",
+    async (size) => {
+      const pool = createPool();
+      const input = {
+        matchId: crypto.randomUUID(),
+        resultId: crypto.randomUUID(),
+        teamAId: "a",
+        teamBId: "b",
+        playerAIds: Array.from({ length: size }, (_, i) => `a${i}`),
+        playerBIds: Array.from({ length: size }, (_, i) => `b${i}`),
+        result: 1,
+      } as const;
+      const registration = await registerTeamMatchResult(
+        env.FLARE_LOBBY_DB,
+        pool,
+        input,
+      );
+      expect(registration.match.participants).toHaveLength(2 * size);
+      expect(
+        (
+          await registerTeamMatchResult(env.FLARE_LOBBY_DB, pool, {
+            ...input,
+            playerAIds: [...input.playerAIds].reverse(),
+          })
+        ).applied,
+      ).toBe(false);
+      await expect(
+        registerTeamMatchResult(env.FLARE_LOBBY_DB, pool, {
+          ...input,
+          playerAIds: [...input.playerAIds.slice(1), "other"],
+        }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+    },
+  );
+
   it("Season の方式と一致しないチーム結果の適用を拒否する", async () => {
     const pool = createPool();
     const teamInput = {

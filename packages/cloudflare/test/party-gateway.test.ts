@@ -126,6 +126,11 @@ function encodeWebSocketToken(token: string): string {
 }
 
 describe("party-gateway ルーティング", () => {
+  it("作成応答を失って同じ要求を再送しても同じ Party を取得できる", async () => {
+    const leader = uniquePrincipal("retry");
+    const party = await createParty(leader);
+    expect(await createParty(leader)).toEqual(party);
+  });
   it("events/ws 以外の events パスは WebSocket ルートとして判定しない", () => {
     expect(getPartyWebSocketRoute("/v1/parties/party-1/events/ws")).toEqual({
       partyId: "party-1",
@@ -583,7 +588,21 @@ describe("Party イベント WebSocket", () => {
     const joinedPayload = JSON.parse(await joined) as { readonly type: string };
     expect(joinedPayload.type).toBe("member_joined");
 
-    response.webSocket.close();
+    const closed = new Promise<number>((resolve) => {
+      response.webSocket!.addEventListener("close", (event) =>
+        resolve(event.code),
+      );
+    });
+    const left = await fetchWorker(
+      `/v1/parties/${party.partyId}/leave`,
+      leader,
+      {
+        method: "POST",
+        body: JSON.stringify({ requestId: `leave-${party.partyId}` }),
+      },
+    );
+    expect(left.status).toBe(200);
+    await expect(closed).resolves.toBe(1008);
   });
 
   it("非 WebSocket リクエストの events/ws は拒否される", async () => {

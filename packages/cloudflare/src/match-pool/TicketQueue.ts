@@ -124,7 +124,6 @@ export class TicketQueue {
       let ratingValue = normalized.ratingValue;
       let partyId: string | null = null;
       let partyRevision: number | null = null;
-      let partyFrozen = false;
       let memberIds: readonly string[] = [principal.playerId];
       const requestedParty = options.party;
 
@@ -137,12 +136,14 @@ export class TicketQueue {
           const partyStub = this.env.FLARE_LOBBY_PARTIES.getByName(
             partyId,
           ) as unknown as PartyQueueStub;
+          // 凍結の応答が失われた場合も、同じ ticketId に限り解除する。
+          this.store.scheduleRelease(ticketId, partyId);
+          await this.search.synchronizeAlarm();
           const queueStart = await partyStub.beginQueueTicket({
             gatewayPrincipal: options.gatewayPrincipal,
             ticketId,
             poolKey: pool.poolKey,
           });
-          partyFrozen = true;
 
           if (queueStart.memberIds.length > pool.maxPartySize) {
             throw new FlareLobbyError("INVALID_PAYLOAD", {
@@ -154,7 +155,11 @@ export class TicketQueue {
           ownerId = queueStart.leaderPlayerId;
           partyRevision = queueStart.partyRevision;
           memberIds = queueStart.memberIds;
-          const members = await this.snapshotMemberRatings(pool, memberIds);
+          const members = await this.snapshotMemberRatings(
+            pool,
+            memberIds,
+            options.ratingConfiguration,
+          );
           membersJson = JSON.stringify(members);
           ratingValue = roundHalfAwayFromZero(
             members.reduce((sum, member) => sum + member.ratingValue, 0) /
@@ -164,6 +169,19 @@ export class TicketQueue {
 
         try {
           this.ctx.storage.transactionSync(() => {
+            if (partyId !== null) {
+              if (
+                !this.ctx.storage.sql
+                  .exec(
+                    "SELECT 1 FROM flarelobby_queue_releases WHERE ticket_id=? AND retry_at>?",
+                    ticketId,
+                    Date.now(),
+                  )
+                  .toArray().length
+              )
+                throw new FlareLobbyError("CONFLICT");
+              this.store.clearRelease(ticketId);
+            }
             this.ctx.storage.sql.exec(
               `INSERT INTO flarelobby_matchmaking_tickets (
             ticket_id,
@@ -228,11 +246,9 @@ export class TicketQueue {
           });
         }
       } catch (error) {
-        if (partyFrozen && partyId !== null) {
-          const partyStub = this.env.FLARE_LOBBY_PARTIES.getByName(
-            partyId,
-          ) as unknown as PartyQueueStub;
-          await partyStub.endQueueTicket({ ticketId }).catch(() => undefined);
+        if (partyId !== null) {
+          await this.store.releaseParty(ticketId, partyId);
+          await this.search.synchronizeAlarm();
         }
         throw error;
       }
@@ -258,8 +274,6 @@ export class TicketQueue {
       // この処理は await を挟まず SQLite 状態変更まで完了するため、候補の
       // 重複確保が同じ Durable Object の入力ゲート内で起こりません。
       this.search.searchAndReserveCandidatesAt(Date.now());
-      await this.settlement.processPendingMatches({ observability });
-
       const ticket = this.store.readTicket(ticketId);
 
       if (ticket === null) {
@@ -275,9 +289,10 @@ export class TicketQueue {
         createdAt: normalized.createdAtMs,
       });
       await this.search.synchronizeAlarm();
-
-      resolveInFlight(ticket);
-      return ticket;
+      await this.settlement.processPendingMatches({ observability });
+      const current = this.store.readTicket(ticketId) ?? ticket;
+      resolveInFlight(current);
+      return current;
     } catch (error) {
       rejectInFlight(error);
       throw error;
@@ -295,6 +310,7 @@ export class TicketQueue {
   private async snapshotMemberRatings(
     pool: PoolRow,
     memberIds: readonly string[],
+    configuration: MatchmakingTicketCreationOptions["ratingConfiguration"],
   ): Promise<readonly MatchmakingTicketMember[]> {
     const members: MatchmakingTicketMember[] = [];
     for (const memberId of memberIds) {
@@ -302,6 +318,7 @@ export class TicketQueue {
         this.env.FLARE_LOBBY_DB,
         toPool(pool),
         memberId,
+        configuration,
       );
       members.push(Object.freeze({ id: memberId, ratingValue: rating.value }));
     }
@@ -332,7 +349,10 @@ export class TicketQueue {
       }
 
       await this.search.synchronizeAlarm();
-      return parseStoredTicketResult(existingCommand.resultJson);
+      const previous = parseStoredTicketResult(existingCommand.resultJson);
+      if (previous.id !== normalized.ticketId)
+        throw new FlareLobbyError("CONFLICT");
+      return previous;
     }
 
     const row = this.store.readTicketRow(normalized.ticketId);
@@ -369,7 +389,6 @@ export class TicketQueue {
         cancelledAtMs,
       );
       cancelledNow = true;
-      await this.store.releaseTicketQueues([row]);
       ticket =
         this.store.readTicket(normalized.ticketId) ??
         (() => {
@@ -391,6 +410,7 @@ export class TicketQueue {
         createdAt: Date.now(),
       });
     }
+    if (cancelledNow) await this.store.releaseTicketQueues([row]);
     await this.search.synchronizeAlarm();
 
     if (cancelledNow) {
@@ -447,24 +467,10 @@ export class TicketQueue {
       });
     }
 
-    const expiredAt = new Date(now).toISOString();
-    this.ctx.storage.sql.exec(
-      `UPDATE flarelobby_matchmaking_tickets
-       SET status = 'expired', expired_at = ?
-       WHERE ticket_id = ? AND status IN ('creating', 'waiting')`,
-      expiredAt,
-      ticketId,
-    );
-    this.store.incrementPoolRevision();
-    this.store.appendTicketEvent(ticketId, "expired", now);
+    const [ticket] = await this.expireRows([row], now);
     await this.search.synchronizeAlarm();
 
-    const ticket = this.store.readTicket(ticketId);
-
-    if (ticket === null) {
-      throw new FlareLobbyError("CONNECTION_FAILED");
-    }
-
+    if (ticket === undefined) throw new FlareLobbyError("CONNECTION_FAILED");
     return ticket;
   }
 
@@ -488,6 +494,13 @@ export class TicketQueue {
         normalizedNow,
       )
       .toArray();
+    return this.expireRows(due, normalizedNow);
+  }
+
+  private async expireRows(
+    due: readonly TicketRow[],
+    normalizedNow: number,
+  ): Promise<MatchmakingTicketRecord[]> {
     const expired: MatchmakingTicketRecord[] = [];
 
     for (const row of due) {
@@ -513,6 +526,14 @@ export class TicketQueue {
 
   public async alarm(): Promise<void> {
     const now = Date.now();
+    const pending = this.ctx.storage.sql
+      .exec<{ ticketId: string; partyId: string }>(
+        "SELECT ticket_id AS ticketId,party_id AS partyId FROM flarelobby_queue_releases WHERE retry_at<=? ORDER BY retry_at LIMIT 32",
+        now,
+      )
+      .toArray();
+    for (const row of pending)
+      await this.store.releaseParty(row.ticketId, row.partyId);
     await this.expireDueTicketsAt(now);
     this.search.searchAndReserveCandidatesAt(now);
     await this.settlement.processPendingMatches({ now });

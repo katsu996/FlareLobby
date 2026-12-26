@@ -152,7 +152,7 @@ export async function readTeamRatingState(
      FROM flarelobby_ratings
      WHERE game_id = ? AND season_id = ? AND pool_id = ?
        AND mode = ? AND region = ?
-       AND player_id IN (${playerIds.map(() => "?").join(", ")})`,
+       AND player_id IN (SELECT value FROM json_each(?))`,
   );
 
   try {
@@ -164,7 +164,7 @@ export async function readTeamRatingState(
         pool.id,
         pool.mode,
         pool.region,
-        ...playerIds,
+        JSON.stringify(playerIds),
       ),
     ]);
     const season = toSeasonRow(firstResultRow(results[0]));
@@ -239,6 +239,18 @@ export async function resolveExistingTeamMatch(
     throw new FlareLobbyError("CONNECTION_FAILED");
   }
 
+  for (const slot of ["A", "B"] as const) {
+    const expected = slot === "A" ? input.playerAIds : input.playerBIds;
+    const stored = record.participants
+      .filter((p) => p.slot === slot)
+      .map((p) => p.playerId)
+      .sort();
+    if (
+      stored.length !== expected.length ||
+      stored.some((id, i) => id !== expected[i])
+    )
+      throw new FlareLobbyError("CONFLICT");
+  }
   return Object.freeze({ match: record, applied: false });
 }
 

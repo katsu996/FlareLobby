@@ -2,6 +2,7 @@ node_modules/
 dist/
 docs/.vitepress/cache/
 coverage/
+examples/hosted-demo/test-results/
 .wrangler/
 .dev.vars
 .dev.vars.*

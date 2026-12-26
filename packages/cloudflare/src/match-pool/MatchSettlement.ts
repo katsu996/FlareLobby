@@ -257,9 +257,8 @@ export class MatchSettlement {
       this.store.appendTicketEvent(ticketId, "matched", matchedAtMs);
     }
 
-    await this.store.releaseTicketQueues([first, second]);
-
     this.completeMatchIntent(result);
+    await this.store.releaseTicketQueues([first, second]);
 
     await this.search.synchronizeAlarm();
 
@@ -437,7 +436,7 @@ export class MatchSettlement {
         !isRetryableMatchSettlementError(code) ||
         latest.attemptCount >= latest.maxAttempts
       ) {
-        this.failMatchIntent(latest, code);
+        await this.failMatchIntent(latest, code);
         return;
       }
 
@@ -559,6 +558,7 @@ export class MatchSettlement {
         ticketId,
       );
       this.store.incrementPoolRevision();
+      this.store.appendTicketEvent(ticketId, "cancelled", cancelledAtMs);
     }
 
     await this.store.releaseTicketQueues(
@@ -588,6 +588,7 @@ export class MatchSettlement {
       matchId: row.matchId,
       candidate,
       room,
+      teamIds: initialization.teams?.map((team) => team.id) ?? [],
       status: row.status,
       attemptCount: row.attemptCount,
       maxAttempts: row.maxAttempts,

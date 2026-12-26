@@ -228,6 +228,11 @@ describe("Matchmaking Gateway API", () => {
     expect(payload.event).toBe("matchmaking.ticket");
     expect(payload.payload.ticket.id).toBe(created.ticket.id);
     response.webSocket.close();
+    await fetchWorker(
+      `/v1/matchmaking/pools/${pool.id}/tickets/${created.ticket.id}/cancel`,
+      principalId,
+      { method: "DELETE" },
+    );
   });
 });
 
@@ -264,8 +269,8 @@ describe("Matchmaking Gateway API のエラー系", () => {
 
   it("許可されていないメソッドと状態の組み合わせを拒否する", async () => {
     const principalId = `gateway-method-${crypto.randomUUID()}`;
-    // 他テストの残留待機チケットと成立しないよう、離れたレートで作成する。
     const created = await createTicket(principalId, 3_000);
+    expect(created.ticket.rating.value).toBe(1500);
     const base = `/v1/matchmaking/pools/${encodeURIComponent(pool.id)}`;
 
     const createGet = await fetchWorker(`${base}/tickets`, principalId);
@@ -420,7 +425,7 @@ describe("Matchmaking Gateway API のエラー系", () => {
     });
     expect(objectRating.status).toBe(201);
     const created = await objectRating.json<TicketResponse>();
-    expect(created.ticket.rating.value).toBe(1_600);
+    expect(created.ticket.rating.value).toBe(1_500);
   });
 
   it("パーティー参照の作成要求でリーダー以外を拒否する", async () => {
@@ -687,6 +692,7 @@ describe("マッチングチケット入力の検証", () => {
     // 数値でない rating・ttlMs・expiresAt・searchAttributes は INVALID_PAYLOAD です。
     const invalidFields: readonly Record<string, unknown>[] = [
       { requestId: `request-${crypto.randomUUID()}`, rating: "high" },
+      { requestId: `request-${crypto.randomUUID()}`, rating: { value: 1.5 } },
       { requestId: `request-${crypto.randomUUID()}`, ttlMs: "soon" },
       { requestId: `request-${crypto.randomUUID()}`, expiresAt: true },
       {
@@ -781,7 +787,7 @@ describe("マッチングチケット入力の検証", () => {
     const body = await response.json<{
       ticket: { rating: { value: number } };
     }>();
-    expect(body.ticket.rating.value).toBe(1_600);
+    expect(body.ticket.rating.value).toBe(1_500);
 
     for (const [label, extra] of [
       ["attrs", { searchAttributes: { grade: "gold" } }],

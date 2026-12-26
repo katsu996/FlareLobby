@@ -198,8 +198,12 @@ export class RoomDurableObject
         readWebSocketJoinToken,
         verifyWebSocketRoomToken,
         readLastRevision,
-        expireDisconnectedParticipant:
-          this.expireDisconnectedParticipant.bind(this),
+        expireDisconnectedParticipant: async (room, id, at) => {
+          const result = this.expireDisconnectedParticipant(room, id, at);
+          if (result === "removed")
+            await this.indexSync.enqueueCustomRoomIndexSync();
+          return result;
+        },
         issueResumeToken,
         ctx,
         createWebSocketTags,
@@ -1004,6 +1008,10 @@ export class RoomDurableObject
           if (result === "deferred") {
             continue;
           }
+          if (result === "removed") {
+            await this.indexSync.enqueueCustomRoomIndexSync();
+            continue;
+          }
         }
 
         this.ctx.storage.sql.exec(
@@ -1327,7 +1335,21 @@ export class RoomDurableObject
       this.persistence.readRoomRow()?.roomId ?? "",
     );
 
+    // 退出・kick 後は通知前に旧接続を閉じる。休眠復帰後も SQLite の正本で判定する。
+    const active = new Set(
+      this.ctx.storage.sql
+        .exec<{ resumeId: string }>(
+          `SELECT resume_id AS resumeId FROM flarelobby_room_connections WHERE invalidated_at IS NULL AND disconnected_at IS NULL`,
+        )
+        .toArray()
+        .map((row) => row.resumeId),
+    );
     for (const webSocket of this.ctx.getWebSockets(roomId)) {
+      const attachment = readWebSocketAttachment(webSocket);
+      if (!attachment || !active.has(attachment.resumeId)) {
+        closeWebSocketSafely(webSocket, 1008, "参加を終了しました。");
+        continue;
+      }
       try {
         webSocket.send(encoded.value);
       } catch {

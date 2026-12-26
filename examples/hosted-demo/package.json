@@ -11,7 +11,7 @@
     "db:apply:local": "wrangler d1 migrations apply flarelobby-hosted-demo --local --config wrangler.jsonc",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p browser.tsconfig.json --noEmit && tsc -p test/tsconfig.json --noEmit && tsc -p test/e2e/tsconfig.json --noEmit",
     "verify:migrations": "node scripts/verify-migrations.mjs",
-    "test:unit": "vitest run --config vitest.config.ts test/rps-game.test.ts test/invite.test.ts test/auth.test.ts && node scripts/verify-migrations.mjs",
+    "test:unit": "vitest run --config vitest.config.ts --exclude '**/*.integration.test.ts' && node scripts/verify-migrations.mjs",
     "test:integration": "vitest run --config vitest.config.ts test/worker.integration.test.ts",
     "test:e2e": "playwright test --config test/e2e/playwright.config.ts"
   },

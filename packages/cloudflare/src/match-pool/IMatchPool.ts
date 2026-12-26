@@ -192,6 +192,9 @@ export interface IMatchPoolDurableObject {
   /** 期限到達済みの待機チケットをまとめて期限切れへ遷移させます */
   expireDueTickets(now?: number): Promise<readonly MatchmakingTicketRecord[]>;
 
+  /** 終端時刻が指定時刻より古い履歴を最大64枚分削除します。 */
+  pruneHistory(beforeMs: number): Promise<number>;
+
   /** 次回 Alarm 実行時刻を取得します */
   getNextAlarm(): Promise<number | null>;
 

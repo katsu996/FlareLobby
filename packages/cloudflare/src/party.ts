@@ -203,6 +203,15 @@ export class PartyDurableObject extends DurableObject<Env> {
     options: PartyCreationOptions,
   ): Promise<PartySnapshot> {
     const principal = await requireGatewayPrincipal(options, this.env);
+    return this.serializeMembership(() =>
+      this.createForPrincipal(options, principal),
+    );
+  }
+
+  private async createForPrincipal(
+    options: PartyCreationOptions,
+    principal: Principal,
+  ): Promise<PartySnapshot> {
     const normalized = normalizeCreation(options);
 
     const replayed = this.readProcessedCommand(
@@ -330,6 +339,15 @@ export class PartyDurableObject extends DurableObject<Env> {
     options: PartyInviteAcceptanceOptions,
   ): Promise<PartySnapshot> {
     const principal = await requireGatewayPrincipal(options, this.env);
+    return this.serializeMembership(() =>
+      this.acceptForPrincipal(options, principal),
+    );
+  }
+
+  private async acceptForPrincipal(
+    options: PartyInviteAcceptanceOptions,
+    principal: Principal,
+  ): Promise<PartySnapshot> {
     const normalized = normalizeInviteAcceptance(options);
 
     const replayed = this.readProcessedCommand(
@@ -446,43 +464,41 @@ export class PartyDurableObject extends DurableObject<Env> {
     const wasLeader =
       memberRows.find((row) => row.playerId === leavingPlayerId)?.role ===
       "leader";
-    const remaining = await this.removeMembers([leavingPlayerId]);
-
-    if (wasLeader && remaining >= 2) {
-      // リーダーの自発的退出では解散せず、最古参メンバーへ権限を移譲します
-      // (ADR-0005)。readMemberRows() は参加時刻の昇順で返します。
-      const nextLeader = this.readMemberRows()[0];
-      if (nextLeader !== undefined) {
-        this.ctx.storage.sql.exec(
-          `UPDATE flarelobby_party_members SET role = 'leader'
+    const remaining = memberRows.length - 1;
+    if (remaining < 2) {
+      this.dissolveInternal();
+    } else {
+      this.removeMember(leavingPlayerId);
+      if (wasLeader) {
+        // リーダーの自発的退出では解散せず、最古参メンバーへ権限を移譲します
+        // (ADR-0005)。readMemberRows() は参加時刻の昇順で返します。
+        const nextLeader = this.readMemberRows()[0];
+        if (nextLeader !== undefined) {
+          this.ctx.storage.sql.exec(
+            `UPDATE flarelobby_party_members SET role = 'leader'
            WHERE party_id = ? AND player_id = ?`,
-          this.partyName,
-          nextLeader.playerId,
-        );
-        this.bumpRevision(Date.now());
+            this.partyName,
+            nextLeader.playerId,
+          );
+        }
       }
+      const now = Date.now();
+      this.bumpRevision(now);
+      this.appendEvent("member_left", now);
     }
-
+    const result = remaining < 2 ? null : this.requireSnapshot();
     if (normalized.requestId !== null) {
       this.recordProcessedCommand({
         requestId: normalized.requestId,
         command: "party.leave",
         playerId: leavingPlayerId,
         payloadJson: normalized.payloadJson,
-        resultJson: JSON.stringify(
-          remaining < 2 ? { dissolved: true } : this.requireSnapshot(),
-        ),
+        resultJson: JSON.stringify(result ?? { dissolved: true }),
         createdAt: Date.now(),
       });
     }
-    await this.synchronizeAlarm();
-
-    if (remaining < 2) {
-      await this.dissolveInternal("member_left");
-      return null;
-    }
-
-    return this.requireSnapshot();
+    await this.flushMembershipReleases();
+    return result;
   }
 
   /** リーダー権限を別のメンバーへ移譲します。 */
@@ -502,6 +518,10 @@ export class PartyDurableObject extends DurableObject<Env> {
     }
 
     this.requireLeader(principal.playerId);
+    if (this.requireState().queuedTicketId !== null)
+      throw new FlareLobbyError("CONFLICT", {
+        message: "待機中はリーダーを移譲できません。",
+      });
     const target = this.readMemberRows().find(
       (row) => row.playerId === normalized.targetPlayerId,
     );
@@ -566,18 +586,18 @@ export class PartyDurableObject extends DurableObject<Env> {
       const poolStub = this.env.FLARE_LOBBY_MATCH_POOLS.getByName(
         state.queuedPoolKey,
       ) as unknown as MatchPoolCancellationStub;
-      try {
-        await poolStub.cancelTicket({
-          gatewayPrincipal: options.gatewayPrincipal,
-          ticketId: state.queuedTicketId,
-        });
-      } catch {
-        // チケットが既に終端状態ならキャンセル不要です。凍結解除だけ進めます。
-      }
-      await this.endQueueTicket({ ticketId: state.queuedTicketId });
+      // reserved や通信障害は成功扱いせず、構成を凍結したまま再試行を許す。
+      await poolStub.cancelTicket({
+        gatewayPrincipal: options.gatewayPrincipal,
+        ticketId: state.queuedTicketId,
+      });
+      this.requireLeader(principal.playerId);
+      const queued = this.requireState().queuedTicketId;
+      if (queued !== null && queued !== state.queuedTicketId)
+        throw new FlareLobbyError("CONFLICT");
     }
 
-    const snapshot = await this.dissolveInternal("dissolved");
+    const snapshot = this.dissolveInternal();
 
     if (normalized.requestId !== null) {
       this.recordProcessedCommand({
@@ -589,7 +609,7 @@ export class PartyDurableObject extends DurableObject<Env> {
         createdAt: Date.now(),
       });
     }
-    await this.synchronizeAlarm();
+    await this.flushMembershipReleases();
     return snapshot;
   }
 
@@ -721,11 +741,12 @@ export class PartyDurableObject extends DurableObject<Env> {
     const state = this.readStateRow();
     if (
       state !== undefined &&
+      state.queuedTicketId === null &&
       state.updatedAt + DEFAULT_PARTY_IDLE_TTL_MS <= now
     ) {
-      await this.dissolveInternal("dissolved");
+      this.dissolveInternal();
     }
-    await this.synchronizeAlarm();
+    await this.flushMembershipReleases();
   }
 
   /** パーティーイベント接続の WebSocket 受け口です。メンバー全員が開けます。 */
@@ -758,6 +779,7 @@ export class PartyDurableObject extends DurableObject<Env> {
     }
 
     const pair = new WebSocketPair();
+    pair[1].serializeAttachment(principal.playerId);
     this.ctx.acceptWebSocket(pair[1], ["party"]);
     for (const event of events) {
       pair[1].send(JSON.stringify(event));
@@ -775,10 +797,28 @@ export class PartyDurableObject extends DurableObject<Env> {
     return this.ctx.id.name ?? this.ctx.id.toString();
   }
 
+  // 所属 DO の応答を待つ間も参加枠を保護し、通常の業務エラーで DO を再起動させない。
+  private async serializeMembership<T>(
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const result = await this.ctx.blockConcurrencyWhile(async () => {
+      try {
+        return { value: await operation() };
+      } catch (error) {
+        return { error };
+      }
+    });
+    if ("error" in result) throw result.error;
+    return result.value;
+  }
+
   private async claimMembership(
     playerId: string,
     nextPartyId: string,
   ): Promise<void> {
+    // 外部 claim 前に補償を予約。途中で停止した場合も所属先が一致するときだけ解除する。
+    this.queueMembershipRelease(playerId);
+    await this.synchronizeAlarm();
     const registry = this.env.FLARE_LOBBY_PARTY_MEMBERSHIPS.getByName(playerId);
     const claimed = await registry.claim(playerId, null, nextPartyId);
     if (!claimed) {
@@ -788,9 +828,37 @@ export class PartyDurableObject extends DurableObject<Env> {
     }
   }
 
-  private async releaseMembership(playerId: string): Promise<void> {
-    const registry = this.env.FLARE_LOBBY_PARTY_MEMBERSHIPS.getByName(playerId);
-    await registry.release(playerId, this.partyName);
+  private queueMembershipRelease(playerId: string): void {
+    this.ctx.storage.sql.exec(
+      "INSERT OR IGNORE INTO flarelobby_party_releases (player_id) VALUES (?)",
+      playerId,
+    );
+  }
+
+  private async flushMembershipReleases(): Promise<void> {
+    await this.serializeMembership(async () => {
+      await this.synchronizeAlarm();
+      const pending = this.ctx.storage.sql
+        .exec<{ playerId: string }>(
+          "SELECT player_id AS playerId FROM flarelobby_party_releases LIMIT 64",
+        )
+        .toArray();
+      for (const { playerId } of pending) {
+        try {
+          if (!this.isMember(playerId))
+            await this.env.FLARE_LOBBY_PARTY_MEMBERSHIPS.getByName(
+              playerId,
+            ).release(playerId, this.partyName);
+          this.ctx.storage.sql.exec(
+            "DELETE FROM flarelobby_party_releases WHERE player_id=?",
+            playerId,
+          );
+        } catch {
+          console.warn("Party 所属解除を Alarm で再試行します。");
+        }
+      }
+      await this.synchronizeAlarm();
+    });
   }
 
   private isMember(playerId: string): boolean {
@@ -807,51 +875,27 @@ export class PartyDurableObject extends DurableObject<Env> {
     }
   }
 
-  /** メンバー行を削除し、残存人数を返します。 */
-  private async removeMembers(playerIds: readonly string[]): Promise<number> {
-    let remaining = this.readMemberRows().length;
-    for (const playerId of playerIds) {
-      this.ctx.storage.sql.exec(
-        `DELETE FROM flarelobby_party_members
-         WHERE party_id = ? AND player_id = ?`,
-        this.partyName,
-        playerId,
-      );
-      await this.releaseMembership(playerId);
-      remaining -= 1;
-    }
-    if (playerIds.length > 0) {
-      const now = Date.now();
-      this.bumpRevision(now);
-      if (this.readStateRow() !== undefined) {
-        this.appendEvent("member_left", now);
-      }
-    }
-    return remaining;
+  private removeMember(playerId: string): void {
+    this.queueMembershipRelease(playerId);
+    this.ctx.storage.sql.exec(
+      "DELETE FROM flarelobby_party_members WHERE party_id=? AND player_id=?",
+      this.partyName,
+      playerId,
+    );
   }
 
-  private async dissolveInternal(
-    reason: PartyEvent["type"],
-  ): Promise<PartySnapshot> {
-    const memberRows = this.readMemberRows();
-    for (const row of memberRows) {
-      this.ctx.storage.sql.exec(
-        `DELETE FROM flarelobby_party_members
-         WHERE party_id = ? AND player_id = ?`,
-        this.partyName,
-        row.playerId,
-      );
-      await this.releaseMembership(row.playerId);
-    }
+  private dissolveInternal(): PartySnapshot {
     const now = Date.now();
-    const before = this.readLastEventSnapshot() ?? this.readSnapshot();
+    this.bumpRevision(now);
+    const before = this.requireSnapshot();
+    for (const member of before.members) this.removeMember(member.playerId);
     const dissolved: PartySnapshot = Object.freeze({
-      ...(before ?? this.emptySnapshot()),
+      ...before,
       members: [],
       invites: [],
       queuedTicket: null,
     });
-    this.appendEventWithSnapshot(reason, dissolved, now);
+    this.appendEventWithSnapshot("dissolved", dissolved, now);
     // 解散済みパーティーは識別単位ごと削除し、以降の参照は存在しない扱いにします。
     this.ctx.storage.sql.exec(
       `DELETE FROM flarelobby_party_invites WHERE party_id = ?`,
@@ -861,19 +905,6 @@ export class PartyDurableObject extends DurableObject<Env> {
       `DELETE FROM flarelobby_party_state WHERE singleton_id = 1`,
     );
     return dissolved;
-  }
-
-  private emptySnapshot(): PartySnapshot {
-    return Object.freeze({
-      partyId: this.partyName,
-      revision: this.readStateRow()?.revision ?? 0,
-      maxPartySize: this.readStateRow()?.maxPartySize ?? 0,
-      members: [],
-      invites: [],
-      queuedTicket: null,
-      createdAt: new Date(this.readStateRow()?.createdAt ?? 0).toISOString(),
-      updatedAt: new Date(Date.now()).toISOString(),
-    });
   }
 
   private appendEvent(
@@ -919,9 +950,20 @@ export class PartyDurableObject extends DurableObject<Env> {
 
   private notifyPartyEvent(event: PartyEvent): void {
     const message = JSON.stringify(event);
+    const members = new Set(
+      event.snapshot.members.map((member) => member.playerId),
+    );
     for (const webSocket of this.ctx.getWebSockets("party")) {
       try {
+        if (
+          event.type !== "dissolved" &&
+          !members.has(webSocket.deserializeAttachment())
+        ) {
+          webSocket.close(1008, "所属を終了しました。");
+          continue;
+        }
         webSocket.send(message);
+        if (event.type === "dissolved") webSocket.close(1000, "解散しました。");
       } catch {
         /* istanbul ignore start -- ソケット障害の注入手段がないため、通常テストでは起きない防御です。 */
         try {
@@ -954,19 +996,6 @@ export class PartyDurableObject extends DurableObject<Env> {
           occurredAt: row.occurredAt,
         }),
       );
-  }
-
-  private readLastEventSnapshot(): PartySnapshot | null {
-    const row = this.ctx.storage.sql
-      .exec<Pick<EventRow, "snapshotJson">>(
-        `SELECT snapshot_json AS snapshotJson
-         FROM flarelobby_party_events
-         ORDER BY event_id DESC LIMIT 1`,
-      )
-      .toArray()[0];
-    return row === undefined
-      ? null
-      : (JSON.parse(row.snapshotJson) as PartySnapshot);
   }
 
   private bumpRevision(now: number): void {
@@ -1160,8 +1189,15 @@ export class PartyDurableObject extends DurableObject<Env> {
       .one().nextExpiresAt;
     const state = this.readStateRow();
     const idleCleanupAt =
-      state === undefined ? null : state.updatedAt + DEFAULT_PARTY_IDLE_TTL_MS;
-    const candidates = [nextInviteExpiry, idleCleanupAt].filter(
+      state === undefined || state.queuedTicketId !== null
+        ? null
+        : state.updatedAt + DEFAULT_PARTY_IDLE_TTL_MS;
+    const releaseAt = this.ctx.storage.sql
+      .exec("SELECT 1 FROM flarelobby_party_releases LIMIT 1")
+      .toArray().length
+      ? Date.now() + 5000
+      : null;
+    const candidates = [nextInviteExpiry, idleCleanupAt, releaseAt].filter(
       (value): value is number => value !== null,
     );
     const current = await this.ctx.storage.getAlarm();
@@ -1229,6 +1265,10 @@ function migratePartySchema(sql: SqlStorage): void {
       joined_at TEXT NOT NULL,
       PRIMARY KEY (party_id, player_id)
     );
+
+    CREATE TABLE IF NOT EXISTS flarelobby_party_releases (player_id TEXT PRIMARY KEY);
+    CREATE TRIGGER IF NOT EXISTS flarelobby_party_claim_committed AFTER INSERT ON flarelobby_party_members
+      BEGIN DELETE FROM flarelobby_party_releases WHERE player_id=NEW.player_id; END;
 
     CREATE TABLE IF NOT EXISTS flarelobby_party_invites (
       party_id TEXT NOT NULL,

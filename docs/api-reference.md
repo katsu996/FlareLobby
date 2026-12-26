@@ -208,7 +208,9 @@ HTTP の非成功応答は本文が JSON・非 JSON・空・不正のいずれ�
 
 ### マッチング Ticket
 
-`MatchmakingJoinOptions` は `requestId?`、`rating?`（数値または `{ value }`）、
+`client.getMatchmakingTicket(poolId, ticketId, options?)` は作成時の構成員が既存の `MatchmakingTicket` を取得・購読する API です。キャンセルできるのは作成者だけです。
+
+`MatchmakingJoinOptions` は `requestId?`、`partyId?`、`rating?`（非推奨。Gateway はサーバー値を採用）、
 `region?`、`inputMethod?/inputMode?`、`searchAttributes?`、`expiresAt?`、`ttlMs?`、
 `signal?`、`reconnect?` です。
 
@@ -325,7 +327,7 @@ CORS はサーバー側認可の代替ではありません。認可は `authori
 キー生成関数は `createMatchmakingPoolKey(pool)`（別名
 `getMatchmakingPoolKey`、`createMatchPoolKey`、`getMatchPoolName`）、
 `createMatchmakingMatchId(candidateId)`、`createMatchmakingRoomId(matchId)` です。
-`MATCHMAKING_POOL_KEY_SEPARATOR` は `":"`、既定 TTL は 60 秒、成立再試行は初回 1 秒、
+`MATCHMAKING_POOL_KEY_SEPARATOR` は `":"`、既定 TTL は 90 秒、成立再試行は初回 1 秒、
 上限 60 秒、最大 8 回、チームは `["blue", "red"]` です。
 
 | メソッド                                                         | 引数                                                 | 戻り値                                    |
@@ -337,6 +339,7 @@ CORS はサーバー側認可の代替ではありません。認可は `authori
 | `searchAndReserveCandidates` / `findAndReserveCandidates`        | 同上                                                 | 候補を `reserved` へ進めた Search Result  |
 | `getMatchIntent`                                                 | matchId/candidateId または object                    | 成立意図/null                             |
 | `processPendingMatches` / `settleMatches` / `processMatchmaking` | `now?`、`maxMatches?`、観測                          | 成立意図配列                              |
+| `pruneHistory`                                                   | 終端時刻の上限（Unix ミリ秒、未満）                  | 削除枚数（最大 64、運用用 RPC）           |
 | `createTicket` / `createMatchmakingTicket`                       | 主体、requestId、rating、任意 Pool/region/input/期限 | `MatchmakingTicketRecord`                 |
 | `getTicket` / `getMatchmakingTicket`                             | ticketId または `{ ticketId }`                       | Record/null                               |
 | `getTicketForPrincipal` / `getActiveTicket`                      | Gateway Principal                                    | 所有者の有効 Ticket/null                  |

@@ -93,7 +93,7 @@ export interface RoomWebSocketDependencies {
     room: RoomRow | undefined,
     participantId: string,
     disconnectedAt: Timestamp,
-  ): "removed" | "deferred" | "noop";
+  ): Promise<"removed" | "deferred" | "noop">;
   issueResumeToken: typeof issueResumeToken;
   createWebSocketTags: typeof createWebSocketTags;
   createRoomSnapshotEvent: typeof createRoomSnapshotEvent;
@@ -232,7 +232,7 @@ export class RoomWebSocketHandler {
             !Number.isFinite(disconnectedAt) ||
             disconnectedAt + room.disconnectGracePeriodMs < Date.now()
           ) {
-            this.deps.expireDisconnectedParticipant(
+            await this.deps.expireDisconnectedParticipant(
               room,
               participant.participantId,
               connection.disconnectedAt,

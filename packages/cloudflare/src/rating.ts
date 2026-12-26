@@ -946,17 +946,16 @@ export async function registerTeamMatchResult(
                team_a_id, team_b_id, result, created_at, applied_at
              )
              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-             WHERE
-             ${participants
-               .map(
-                 () => `EXISTS (
-               SELECT 1 FROM flarelobby_ratings
-               WHERE player_id = ? AND game_id = ? AND season_id = ?
-                 AND pool_id = ? AND mode = ? AND region = ?
-                 AND version = ?
-             )`,
+             WHERE NOT EXISTS (
+               SELECT 1 FROM json_each(?) AS expected
+               WHERE NOT EXISTS (
+                 SELECT 1 FROM flarelobby_ratings AS r
+                 WHERE r.player_id = json_extract(expected.value, '$[0]')
+                   AND r.version = json_extract(expected.value, '$[1]')
+                   AND r.game_id = ? AND r.season_id = ? AND r.pool_id = ?
+                   AND r.mode = ? AND r.region = ?
                )
-               .join("\n             AND ")}`,
+             )`,
           )
           .bind(
             normalizedInput.matchId,
@@ -971,15 +970,15 @@ export async function registerTeamMatchResult(
             normalizedInput.result,
             now,
             now,
-            ...participants.flatMap((participant) => [
-              participant.playerId,
-              normalizedPool.gameId,
-              normalizedPool.seasonId,
-              normalizedPool.id,
-              normalizedPool.mode,
-              normalizedPool.region,
-              participant.versionBefore,
-            ]),
+            // D1 の変数上限に人数が影響しないよう全員の版を一つに束ねる。
+            JSON.stringify(
+              participants.map((p) => [p.playerId, p.versionBefore]),
+            ),
+            normalizedPool.gameId,
+            normalizedPool.seasonId,
+            normalizedPool.id,
+            normalizedPool.mode,
+            normalizedPool.region,
           ),
       ];
 
