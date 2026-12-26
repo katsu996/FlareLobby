@@ -57,13 +57,13 @@ expectedB = 1 - expectedA
 rawDeltaA = kFactor * (result - expectedA)
 ```
 
-`rawDeltaA` を最近整数へ丸めた値を A 側の `deltaA` とします。ちょうど `0.5` の場合は絶対値が増える方向へ丸める（正の値は切り上げ、負の値は切り下げる）規則です。B 側には `deltaB = -deltaA` を適用します。したがって、浮動小数点計算の誤差や個別丸めによって 2 人の差分合計がずれることはありません。`-0` は `0` として返します。この規則は入力が同じなら常に同じ結果になるよう固定しています。
+`rawDeltaA` を最近整数へ丸め、減点側の持ち点の整数部分を超えない範囲に制限した値を A 側の `deltaA` とします。ちょうど `0.5` の場合は絶対値が増える方向へ丸める（正の値は切り上げ、負の値は切り下げる）規則です。B 側には `deltaB = -deltaA` を適用します。したがって、浮動小数点計算の誤差や個別丸めによって 2 人の差分合計がずれることはありません。`-0` は `0` として返します。この規則は入力が同じなら常に同じ結果になるよう固定しています。
 
 結果には期待勝率、未丸め差分、スコア、K 係数、更新前後のレーティングを含め、検証や試合履歴処理から計算過程を確認できます。
 
 ## 入力検証
 
-- `ratingA` と `ratingB` は 0 以上の有限な数値である必要があります。
+- `ratingA` と `ratingB` は 0 以上の有限な数値である必要があります。Glicko-2 でも各自の減点を持ち点の整数部分までに制限します。小数の初期値は保持し、Gateway ではソロの検索用レートを四捨五入します。
 - `result` は `0`、`0.5`、`1` のいずれかである必要があります。
 - `initialRating` は 0 以上の有限な数値である必要があります。
 - `kFactor` は 0 より大きい有限な数値である必要があります。
@@ -113,6 +113,8 @@ POST /v1/matchmaking/pools/:poolId/matches/:matchId/result
 試合行、2 人の参加者履歴、2 人のレーティング更新は 1 回の D1 batch へまとめます。レーティングの版番号を条件にした更新が競合した場合は再読込・再計算を有界回数だけ行うため、同時更新で片方の結果を失いません。`listMatchHistory()` / `getMatchHistory()` は Pool と任意の playerId で絞り込み、cursor と limit（最大 100）で新しい順に取得できます。
 
 ## チーム対応の試合結果
+
+`getMatchHistory()` は 1 対 1 専用です。チーム戦では `getTeamMatchHistory(database, { pool, playerId, limit, cursor })` を使用します。`playerId` を指定した場合も該当試合の全員を返します。両方式で `matchId` と `resultId` はそれぞれ一意です。異なる方式で同じ ID を使うと `CONFLICT`、両チームに同一のチーム ID を指定すると `INVALID_PAYLOAD` です。
 
 パーティー単位の N 人チケットで成立した試合は、`registerTeamMatchResult()`（別名 `recordTeamMatchResult()`）で記録します。入力は両チームのチーム ID と構成員プレイヤー ID、A 側チームの得点です。Gateway の公開結果 API では、これらも Match Pool チケットから復元します。
 

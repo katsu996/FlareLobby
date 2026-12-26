@@ -8,6 +8,7 @@ import {
   defineFlareLobby,
   ensureRatingSchema,
   getMatchHistory,
+  getTeamMatchHistory,
   getRating,
   registerMatchResult,
   registerTeamMatchResult,
@@ -98,6 +99,72 @@ async function createGatewayPrincipal(
 }
 
 describe("D1 レーティング永続化", () => {
+  it("方式の不一致で拒否した試合は新しいプレイヤー行を残さない", async () => {
+    const pool = createPool();
+    const db = env.FLARE_LOBBY_DB;
+    const config = { algorithm: "glicko-2", initialRating: 1800 } as const;
+    await getRating(db, pool, "existing", config);
+    const input = createResultInput(crypto.randomUUID(), crypto.randomUUID());
+    await expect(registerMatchResult(db, pool, input)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    await expect(
+      registerTeamMatchResult(db, pool, {
+        ...input,
+        teamAId: "a",
+        teamBId: "b",
+        playerAIds: [input.playerAId],
+        playerBIds: [input.playerBId],
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    for (const player of [input.playerAId, input.playerBId]) {
+      expect(await readStoredRating(pool, player)).toBeNull();
+      expect((await getRating(db, pool, player, config)).value).toBe(1800);
+    }
+  });
+  it("チーム履歴を参加者で絞り、1対1との ID 重複と同一チームを拒否する", async () => {
+    const pool = createPool();
+    const db = env.FLARE_LOBBY_DB;
+    const input = createResultInput(crypto.randomUUID(), crypto.randomUUID());
+    const team = {
+      ...input,
+      teamAId: "a",
+      teamBId: "b",
+      playerAIds: [input.playerAId, "ally"],
+      playerBIds: [input.playerBId, "other"],
+    };
+    await expect(
+      registerTeamMatchResult(db, pool, { ...team, teamBId: "a" }),
+    ).rejects.toMatchObject({ code: "INVALID_PAYLOAD" });
+    const first = await registerTeamMatchResult(db, pool, team);
+    await expect(registerMatchResult(db, pool, input)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect((await readStoredRating(pool, input.playerAId))?.version).toBe(1);
+    const solo = createResultInput(crypto.randomUUID(), crypto.randomUUID());
+    await registerMatchResult(db, pool, solo);
+    await expect(
+      registerTeamMatchResult(db, pool, {
+        ...team,
+        resultId: solo.resultId,
+        matchId: crypto.randomUUID(),
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    const second = await registerTeamMatchResult(db, pool, {
+      ...team,
+      resultId: crypto.randomUUID(),
+      matchId: crypto.randomUUID(),
+    });
+    const query = { pool, playerId: "ally", limit: 1 };
+    const page = await getTeamMatchHistory(db, query);
+    expect(page.matches).toEqual([second.match]);
+    expect(
+      await getTeamMatchHistory(db, { ...query, cursor: page.nextCursor! }),
+    ).toEqual({ matches: [first.match], nextCursor: null });
+    expect(
+      (await getTeamMatchHistory(db, { pool, playerId: "missing" })).matches,
+    ).toEqual([]);
+  });
   it("初回参照時に設定済み初期値を保存し、既存値を保持する", async () => {
     const pool = createPool();
 

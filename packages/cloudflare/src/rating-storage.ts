@@ -85,7 +85,7 @@ export async function ensureRatingRows(
   const now = Date.now();
 
   try {
-    await database.batch([
+    const results = await database.batch([
       database
         .prepare(
           `INSERT OR IGNORE INTO flarelobby_rating_seasons (
@@ -103,10 +103,17 @@ export async function ensureRatingRows(
           now,
           now,
         ),
+      prepareSeasonRead(database, pool),
       ...playerIds.map((playerId) =>
         createRatingInsert(database, pool, playerId, configuration, now),
       ),
     ]);
+    const season = toSeasonRow(firstResultRow(results[1]));
+    if (!season) throw new FlareLobbyError("CONNECTION_FAILED");
+    if (season.algorithm !== configuration.algorithm)
+      throw new FlareLobbyError("CONFLICT", {
+        message: "レーティング方式が Season の作成時設定と一致しません。",
+      });
   } catch (error) {
     throw normalizeRatingError(error);
   }
@@ -201,7 +208,16 @@ export async function findExistingTeamMatch(
     const resultStatement = database
       .prepare(`${TEAM_MATCH_SELECT} WHERE result_id = ?`)
       .bind(resultId);
-    const results = await database.batch([matchStatement, resultStatement]);
+    const results = await database.batch([
+      matchStatement,
+      resultStatement,
+      database
+        .prepare(
+          "SELECT 1 FROM flarelobby_rating_matches WHERE match_id=? OR result_id=? LIMIT 1",
+        )
+        .bind(matchId, resultId),
+    ]);
+    if (firstResultRow(results[2])) throw new FlareLobbyError("CONFLICT");
     return (
       toTeamMatchRow(firstResultRow(results[0])) ??
       toTeamMatchRow(firstResultRow(results[1]))
@@ -254,6 +270,28 @@ export async function resolveExistingTeamMatch(
   return Object.freeze({ match: record, applied: false });
 }
 
+export async function readTeamMatchRecords(
+  database: D1Database,
+  matches: readonly TeamMatchRow[],
+): Promise<readonly TeamRatingMatchRecord[]> {
+  if (!matches.length) return [];
+  const rows = await database
+    .prepare(`${TEAM_PARTICIPANT_SELECT}
+    WHERE match_id IN (SELECT value FROM json_each(?)) ORDER BY slot, player_id`)
+    .bind(JSON.stringify(matches.map((m) => m.matchId)))
+    .all<Record<string, unknown>>();
+  const participants = new Map<string, TeamParticipantRow[]>();
+  for (const row of rows.results) {
+    const participant = requireTeamParticipantRow(toTeamParticipantRow(row));
+    const group = participants.get(participant.matchId) ?? [];
+    group.push(participant);
+    participants.set(participant.matchId, group);
+  }
+  return matches.map((match) =>
+    toTeamMatchRecord(match, participants.get(match.matchId) ?? []),
+  );
+}
+
 export async function readTeamMatchRecord(
   database: D1Database,
   matchId: string,
@@ -268,27 +306,16 @@ export async function readTeamMatchRecord(
       return null;
     }
 
-    const participants = await database
-      .prepare(
-        `${TEAM_PARTICIPANT_SELECT}
-         WHERE match_id = ?
-         ORDER BY slot ASC, player_id ASC`,
-      )
-      .bind(matchId)
-      .all<Record<string, unknown>>();
-
-    return toTeamMatchRecord(
+    const records = await readTeamMatchRecords(database, [
       requireTeamMatchRow(toTeamMatchRow(match)),
-      participants.results.map((row) =>
-        requireTeamParticipantRow(toTeamParticipantRow(row)),
-      ),
-    );
+    ]);
+    return records[0] ?? null;
   } catch (error) {
     throw normalizeRatingError(error);
   }
 }
 
-const TEAM_MATCH_SELECT = `SELECT
+export const TEAM_MATCH_SELECT = `SELECT
   match_id AS matchId,
   result_id AS resultId,
   game_id AS gameId,
@@ -316,7 +343,7 @@ const TEAM_PARTICIPANT_SELECT = `SELECT
   version_after AS versionAfter
 FROM flarelobby_team_rating_match_participants`;
 
-interface TeamMatchRow {
+export interface TeamMatchRow {
   readonly matchId: string;
   readonly resultId: string;
   readonly gameId: string;
@@ -502,7 +529,9 @@ function createRatingInsert(
          player_id, game_id, season_id, pool_id, mode, region,
          rating_value, version, created_at, updated_at,
          rating_deviation, rating_volatility
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+       ) SELECT ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?
+         WHERE EXISTS (SELECT 1 FROM flarelobby_rating_seasons
+           WHERE game_id = ? AND season_id = ? AND pool_id = ? AND algorithm = ?)`,
     )
     .bind(
       playerId,
@@ -515,6 +544,10 @@ function createRatingInsert(
       now,
       now,
       ...createDeviationBinds(configuration),
+      pool.gameId,
+      pool.seasonId,
+      pool.id,
+      configuration.algorithm,
     );
 }
 
@@ -579,7 +612,7 @@ export async function readRatingRow(
   playerId: string,
 ): Promise<RatingRow | null> {
   try {
-    return await database
+    const row = await database
       .prepare(
         `SELECT
            player_id AS playerId,
@@ -604,7 +637,8 @@ export async function readRatingRow(
         pool.mode,
         pool.region,
       )
-      .first<RatingRow>();
+      .first<Record<string, unknown>>();
+    return toRatingRow(row);
   } catch (error) {
     throw normalizeRatingError(error);
   }
@@ -622,7 +656,16 @@ export async function findExistingMatch(
     const resultStatement = database
       .prepare(`${MATCH_SELECT} WHERE result_id = ?`)
       .bind(resultId);
-    const results = await database.batch([matchStatement, resultStatement]);
+    const results = await database.batch([
+      matchStatement,
+      resultStatement,
+      database
+        .prepare(
+          "SELECT 1 FROM flarelobby_team_rating_matches WHERE match_id=? OR result_id=? LIMIT 1",
+        )
+        .bind(matchId, resultId),
+    ]);
+    if (firstResultRow(results[2])) throw new FlareLobbyError("CONFLICT");
     return (
       toMatchRow(firstResultRow(results[0])) ??
       toMatchRow(firstResultRow(results[1]))
@@ -726,7 +769,7 @@ export async function readMatchRecords(
   }
 }
 
-const MATCH_SELECT = `SELECT
+export const MATCH_SELECT = `SELECT
   match_id AS matchId,
   result_id AS resultId,
   game_id AS gameId,
@@ -861,7 +904,8 @@ function toRatingRow(row: Record<string, unknown> | null): RatingRow | null {
     poolId: row["poolId"],
     mode: row["mode"],
     region: row["region"],
-    value: row["value"],
+    // 旧版の負レートは履歴を書き換えず、次回更新から下限を適用する。
+    value: Math.max(0, row["value"]),
     version: row["version"],
     deviation:
       row["deviation"] === null || row["deviation"] === undefined

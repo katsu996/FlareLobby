@@ -111,6 +111,17 @@ export class MatchPoolDurableObject
 
     this.ctx.blockConcurrencyWhile(async () => {
       migrateMatchPoolSchema(this.ctx.storage.sql);
+      // 旧版が候補探索中に中断し Alarm が未登録のまま残した待機も回収する。
+      if (
+        this.ctx.storage.sql
+          .exec(
+            "SELECT 1 FROM flarelobby_matchmaking_tickets WHERE status IN ('creating','waiting') LIMIT 1",
+          )
+          .toArray().length &&
+        (await this.ctx.storage.getAlarm()) === null
+      ) {
+        await this.search.synchronizeAlarm();
+      }
     });
   }
 

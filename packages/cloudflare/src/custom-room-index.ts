@@ -338,6 +338,17 @@ export function ensureCustomRoomInvitationIndex(
   );
 }
 
+export async function deleteCustomRoomInvitation(
+  database: D1Database,
+  roomId: string,
+): Promise<void> {
+  await ensureCustomRoomInvitationIndex(database);
+  await database
+    .prepare("DELETE FROM flarelobby_custom_room_invitations WHERE room_id = ?")
+    .bind(roomId)
+    .run();
+}
+
 /** 招待方式の Room をコードから解決できるように登録します。 */
 export async function registerCustomRoomInvitation(
   database: D1Database,

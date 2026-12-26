@@ -178,7 +178,7 @@ describe("Room Durable Object の永続状態とライフサイクル", () => {
   it("複数の期限を最も近い単一 Alarm で処理し、再実行しても重複しない", async () => {
     const roomId = `room-alarm-${crypto.randomUUID()}`;
     const room = env.FLARE_LOBBY_ROOMS.getByName(roomId);
-    await room.initialize(createRoomOptions(roomId));
+    await room.initialize(createRoomOptions(roomId, { participants: [] }));
 
     const now = Date.now();
     // フルスイート実行時の負荷でも期限切れにならないよう余裕を持たせる。
@@ -1441,14 +1441,6 @@ describe("Room Durable Object のホスト操作の冪等性と対象検証", ()
       targetParticipantId: "participant-two",
       requestId: "transfer-host-coverage",
     });
-    // 一度目の移譲でホストが変わるため、一度ホストを戻してから同一要求
-    // ID の再送（移譲後に遅延到着した再送）を検証する。
-    await room.transferHost({
-      gatewayPrincipal: successorPrincipal,
-      participantId: "participant-two",
-      targetParticipantId: "participant-host",
-      requestId: "transfer-host-back",
-    });
     const transferredReplay = await room.transferHost({
       gatewayPrincipal: hostPrincipal,
       participantId: "participant-host",
@@ -1459,13 +1451,6 @@ describe("Room Durable Object のホスト操作の冪等性と対象検証", ()
     expect(transferredReplay.host).toEqual({
       participantId: "participant-two",
       playerId: "player-two",
-    });
-    // 以降の操作に備えてホストを participant-two へ戻す。
-    await room.transferHost({
-      gatewayPrincipal: hostPrincipal,
-      participantId: "participant-host",
-      targetParticipantId: "participant-two",
-      requestId: "transfer-host-forward",
     });
 
     expect(
@@ -2197,7 +2182,10 @@ describe("Room Durable Object の期限処理と保存データの検証", () =>
     const room = env.FLARE_LOBBY_ROOMS.getByName(roomId);
 
     await room.initialize(
-      createRoomOptions(roomId, { processedCommandRetentionMs: 60_000 }),
+      createRoomOptions(roomId, {
+        participants: [],
+        processedCommandRetentionMs: 60_000,
+      }),
     );
 
     expect(
@@ -2294,7 +2282,10 @@ describe("Room Durable Object の期限処理と保存データの検証", () =>
     const room = env.FLARE_LOBBY_ROOMS.getByName(roomId);
 
     await room.initialize(
-      createRoomOptions(roomId, { processedCommandRetentionMs: 1_000 }),
+      createRoomOptions(roomId, {
+        participants: [],
+        processedCommandRetentionMs: 1_000,
+      }),
     );
 
     await room.recordProcessedCommand({
@@ -2343,7 +2334,7 @@ describe("Room Durable Object の期限処理と保存データの検証", () =>
   it("期限処理の取消と活性な Room の保持期限予約を検証する", async () => {
     const roomId = `room-cancel-${crypto.randomUUID()}`;
     const room = env.FLARE_LOBBY_ROOMS.getByName(roomId);
-    await room.initialize(createRoomOptions(roomId));
+    await room.initialize(createRoomOptions(roomId, { participants: [] }));
 
     await room.scheduleOperation({
       id: "op-cancel",

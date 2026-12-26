@@ -13,6 +13,7 @@ import type {
   RequestId,
   Timestamp,
 } from "@flarelobby/core";
+import { requestTicketCancellation } from "./matchmaking.js";
 import type {
   MatchmakingJoinOptions,
   MatchmakingPoolReference,
@@ -57,6 +58,7 @@ export interface PartySnapshot {
   readonly queuedTicket: {
     readonly ticketId: string;
     readonly poolKey: string;
+    readonly poolId?: string;
   } | null;
   readonly createdAt: Timestamp;
   readonly updatedAt: Timestamp;
@@ -69,6 +71,7 @@ export type PartyEventType =
   | "member_left"
   | "leader_transferred"
   | "invite_created"
+  | "invite_expired"
   | "queue_started"
   | "queue_ended"
   | "dissolved";
@@ -422,9 +425,14 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     await this.connect(signal);
   }
 
+  private assertActive(): void {
+    if (this.stopped) throw new FlareLobbyError("CANCELLED");
+  }
+
   public async refresh(
     options: PartyRequestOptions = {},
   ): Promise<PartySnapshot> {
+    this.assertActive();
     throwIfAborted(options.signal);
     const raw = await this.transport.request<unknown>(
       createPartyPath(this.id),
@@ -443,6 +451,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     playerId: string,
     options: PartyInviteRequestOptions = {},
   ): Promise<PartyInvite> {
+    this.assertActive();
     if (!isNonEmptyString(playerId)) {
       throw new FlareLobbyError("INVALID_PAYLOAD");
     }
@@ -468,6 +477,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
   public async leave(
     options: PartyOperationOptions = {},
   ): Promise<{ readonly dissolved: boolean }> {
+    this.assertActive();
     const requestId =
       options.requestId ?? createRequestId(this.transport.requestIdFactory);
     const raw = await this.transport.request<unknown>(
@@ -488,6 +498,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     playerId: string,
     options: PartyOperationOptions = {},
   ): Promise<PartySnapshot> {
+    this.assertActive();
     if (!isNonEmptyString(playerId)) {
       throw new FlareLobbyError("INVALID_PAYLOAD");
     }
@@ -509,6 +520,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
   public async dissolve(
     options: PartyOperationOptions = {},
   ): Promise<PartySnapshot> {
+    this.assertActive();
     const requestId =
       options.requestId ?? createRequestId(this.transport.requestIdFactory);
     const raw = await this.transport.request<unknown>(
@@ -525,14 +537,12 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     return snapshot;
   }
 
-  public joinRankedQueue(
+  public async joinRankedQueue(
     pool: MatchmakingPoolReference,
     options: PartyQueueJoinOptions = {},
   ): Promise<MatchmakingTicket<TApp>> {
-    if (this.dissolvedState) {
-      return Promise.reject(new FlareLobbyError("CONFLICT"));
-    }
-
+    this.assertActive();
+    if (this.dissolvedState) throw new FlareLobbyError("CONFLICT");
     return this.transport
       .startQueue(pool, { ...options, partyId: this.id })
       .then((ticket) => {
@@ -552,17 +562,26 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
       });
   }
 
-  public cancelQueue(
+  public async cancelQueue(
     options: MatchmakingTicketCancelOptions = {},
   ): Promise<MatchmakingTicketSnapshot<TApp>> {
+    this.assertActive();
     const ticket = this.activeQueueTicket;
-    if (ticket === undefined || isTerminalQueueStatus(ticket.status)) {
-      return Promise.reject(new FlareLobbyError("CONFLICT"));
-    }
-
-    return ticket.cancel(options).catch((error) => {
-      throw normalizeClientError(error);
-    });
+    if (ticket && !isTerminalQueueStatus(ticket.status))
+      return ticket.cancel(options);
+    let queued = this.snapshot.queuedTicket;
+    if (queued && !queued.poolId)
+      queued = (await this.refresh(options)).queuedTicket;
+    this.assertActive();
+    if (!queued?.poolId) throw new FlareLobbyError("CONFLICT");
+    return (
+      await requestTicketCancellation(
+        this.transport,
+        queued.poolId,
+        queued.ticketId,
+        options,
+      )
+    ).ticket;
   }
 
   public dispose(): void {
@@ -629,7 +648,10 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     // 各イベントが完全な Snapshot を運ぶため、履歴に数値の飛びがあっても
     // 最新 Snapshot へ一括で前進できます。
     this.lastSequence = parsed.sequence;
-    if (!this.applySnapshot(parsed.snapshot)) {
+    if (
+      parsed.snapshot.revision === this.revision ||
+      !this.applySnapshot(parsed.snapshot)
+    ) {
       return;
     }
     this.notifyUpdate(parsed);
@@ -771,6 +793,9 @@ function parsePartySnapshot(value: unknown): PartySnapshot {
     queuedTicket = deepFreeze({
       ticketId: queuedTicketValue["ticketId"],
       poolKey: queuedTicketValue["poolKey"],
+      ...(isNonEmptyString(queuedTicketValue["poolId"])
+        ? { poolId: queuedTicketValue["poolId"] }
+        : {}),
     });
   }
 
@@ -865,6 +890,7 @@ const PARTY_EVENT_TYPES: readonly PartyEventType[] = [
   "member_left",
   "leader_transferred",
   "invite_created",
+  "invite_expired",
   "queue_started",
   "queue_ended",
   "dissolved",

@@ -13,6 +13,7 @@ import {
   createErrorResponse,
   FLARE_LOBBY_WEBSOCKET_PROTOCOL,
   issueResumeToken,
+  issueJoinToken,
   readWebSocketJoinToken,
   validateWebSocketCommand,
   verifyWebSocketRoomToken,
@@ -243,9 +244,6 @@ export class RoomWebSocketHandler {
 
           resumeId = connection.resumeId;
           resumeTokenExpiresAt = connection.resumeTokenExpiresAt;
-          this.deps.persistence.cancelDisconnectOperation(
-            participant.participantId,
-          );
         }
 
         const connectedAt = new Date().toISOString();
@@ -318,6 +316,10 @@ export class RoomWebSocketHandler {
           server,
           this.deps.createWebSocketTags(connectionAttachment),
         );
+        this.deps.persistence.cancelDisconnectOperation(
+          participant.participantId,
+        );
+        await this.deps.persistence.synchronizeAlarm();
 
         const replay = isResume
           ? this.deps.persistence.readResumeEvents(
@@ -551,6 +553,32 @@ export class RoomWebSocketHandler {
     } as const;
 
     switch (command.command) {
+      case "room.renew_join_token": {
+        const connection = this.deps.persistence.readRoomConnection(
+          attachment.resumeId,
+        );
+        if (
+          !connection ||
+          connection.invalidatedAt !== null ||
+          connection.disconnectedAt !== null ||
+          connection.connectionGeneration !== attachment.connectionGeneration ||
+          connection.participantId !== attachment.participantId ||
+          connection.principalId !== attachment.principal.id
+        )
+          throw new FlareLobbyError("FORBIDDEN");
+        const renewed = await issueJoinToken(
+          this.env.FLARE_LOBBY_TOKEN_SECRET,
+          {
+            principal: attachment.principal,
+            roomId: attachment.roomId,
+            role: attachment.role,
+            participantId: attachment.participantId,
+            expiresAt: Date.now() + 30_000,
+          },
+        );
+        if (!renewed.ok) throw renewed.error;
+        return renewed.value;
+      }
       case ROOM_SET_READY_COMMAND: {
         const payload = this.deps.requireJsonObject(command.payload);
 

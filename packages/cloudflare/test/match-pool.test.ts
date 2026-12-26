@@ -1,4 +1,4 @@
-import { env, runInDurableObject } from "cloudflare:test";
+import { env, runInDurableObject, evictDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -129,6 +129,57 @@ async function captureErrorCode(
 }
 
 describe("Match Pool Durable Object", () => {
+  it("旧版の負レートで Alarm がない待機も再起動後に探索できる", async () => {
+    const { stub } = await createInitializedPool();
+    const first = await stub.createTicket(
+      createTicketOptions(await createGatewayPrincipal("old")),
+    );
+    await runInDurableObject(
+      stub,
+      async (_instance: MatchPoolDurableObject, state) => {
+        state.storage.sql.exec(
+          "UPDATE flarelobby_matchmaking_tickets SET rating_value=-12 WHERE ticket_id=?",
+          first.id,
+        );
+        await state.storage.deleteAlarm();
+      },
+    );
+    await evictDurableObject(stub);
+    expect((await stub.getTicket(first.id))?.rating.value).toBe(0);
+    expect(await stub.getNextAlarm()).not.toBeNull();
+    expect(
+      (
+        await stub.createTicket(
+          createTicketOptions(await createGatewayPrincipal("next"), {
+            rating: 0,
+          }),
+        )
+      ).status,
+    ).toBe("matched");
+  });
+  it("探索・予約失敗時は新規登録と既存チケットの予約を一緒に戻す", async () => {
+    const { stub } = await createInitializedPool();
+    const first = await stub.createTicket(
+      createTicketOptions(await createGatewayPrincipal("first")),
+    );
+    const request = createTicketOptions(await createGatewayPrincipal("second"));
+    await runInDurableObject(
+      stub,
+      async (instance: MatchPoolDurableObject, state) => {
+        state.storage.sql.exec(
+          `CREATE TRIGGER fail_reservation BEFORE INSERT ON flarelobby_matchmaking_match_intents BEGIN SELECT RAISE(ABORT, 'reservation failed'); END;`,
+        );
+        await expect(instance.createTicket(request)).rejects.toThrow();
+        state.storage.sql.exec("DROP TRIGGER fail_reservation");
+        expect(await instance.getSnapshot()).toMatchObject({
+          waitingCount: 1,
+          activeCount: 1,
+        });
+        expect((await instance.getTicket(first.id))?.status).toBe("waiting");
+      },
+    );
+    expect((await stub.createTicket(request)).status).toBe("matched");
+  });
   it("プールを決定的に識別し、チケットの検索属性を SQLite へ保存する", async () => {
     const { pool, stub } = await createInitializedPool();
     const principal = await createGatewayPrincipal(

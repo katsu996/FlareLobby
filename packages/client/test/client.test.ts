@@ -88,6 +88,28 @@ describe("@flarelobby/client", () => {
     FakeWebSocket.autoOpen = true;
   });
 
+  it("期限未設定でもトークンの取得待ちに破棄した要求を送信しない", async () => {
+    let release!: (token: string) => void;
+    let sent = false;
+    const client = createFlareLobbyClient({
+      endpoint: "https://example.test",
+      getAccessToken: () =>
+        new Promise<string>((resolve) => {
+          release = resolve;
+        }),
+      fetch: async () => {
+        sent = true;
+        return Response.json({});
+      },
+    });
+    const pending = client.request("/v1/rooms", { method: "POST" });
+    client.dispose();
+    await expect(pending).rejects.toMatchObject({ code: "CANCELLED" });
+    release("late");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sent).toBe(false);
+  });
+
   it("最新のアクセストークンを各 HTTP 要求へ付与し、冪等要求へ requestId を付与する", async () => {
     const tokens = ["token-a", "token-b"];
     const getAccessToken = vi.fn(async () => tokens.shift() ?? "token-last");
@@ -122,7 +144,7 @@ describe("@flarelobby/client", () => {
     expect(calls[0]?.input.toString()).toBe(
       "https://example.test/v1/custom-rooms",
     );
-    expect(calls[0]?.init?.signal).toBe(signal);
+    expect(calls[0]?.init?.signal?.aborted).toBe(false);
     const firstHeaders = new Headers(calls[0]?.init?.headers);
     expect(firstHeaders.get("authorization")).toBe("Bearer token-a");
     expect(firstHeaders.get("accept")).toBe("application/json");

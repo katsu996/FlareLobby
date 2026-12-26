@@ -17,6 +17,22 @@ import type {
   RatingResult,
 } from "../src/index.js";
 
+it("両方式とも敗者の残高を超えて減点せず、次の試合の入力として使える", () => {
+  for (const engine of [elo(), glicko2()]) {
+    for (const result of [0, 1] as const) {
+      const game = engine.calculate({ ratingA: 1.5, ratingB: 1.5, result });
+      expect(Math.min(game.updatedRatingA, game.updatedRatingB)).toBe(0.5);
+      expect(() =>
+        engine.calculate({
+          ratingA: game.updatedRatingA,
+          ratingB: game.updatedRatingB,
+          result,
+        }),
+      ).not.toThrow();
+    }
+  }
+});
+
 describe("1 対 1 ELO レーティングエンジン", () => {
   it("既定値で同レートの勝敗を計算し、差分合計を 0 にする", () => {
     const engine = elo();

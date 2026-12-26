@@ -40,6 +40,7 @@ const integrationLobby = defineFlareLobby({
     maxSpectators: 1,
     defaultSettings: { map: "forest", mode: "integration" },
     disconnectGracePeriodMs: 5_000,
+    joinTokenTtlMs: 500,
     resumeTokenTtlMs: 60_000,
     eventHistoryLimit: 32,
   },
@@ -419,6 +420,68 @@ afterEach(() => {
 });
 
 describe("Workers Client SDK 横断統合", () => {
+  it("成立後のチーム変更を拒否し、全員退出後に Room 削除を予約する", async () => {
+    const { firstRoom, secondRoom } = await createMatchedRooms();
+    await expect(firstRoom.selectTeam(null)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    const stub = env.FLARE_LOBBY_ROOMS.getByName(firstRoom.id);
+    await firstRoom.leave();
+    expect((await stub.getSnapshot())?.state.status).toBe("waiting");
+    await secondRoom.leave();
+    expect(await stub.getSnapshot()).toMatchObject({
+      state: { status: "finished" },
+      participants: [],
+    });
+    expect(await stub.listScheduledOperations()).toContainEqual(
+      expect.objectContaining({ kind: "room_retention" }),
+    );
+  });
+  it("期限後も作成・参加の再送で接続でき、接続中なら退出できる", async () => {
+    const host = createClient().client,
+      guest = createClient().client;
+    const body = { requestId: crypto.randomUUID() };
+    const room = await host.createCustomRoom(body);
+    const join = { roomId: room.id, requestId: crypto.randomUUID() };
+    await guest.request("/v1/custom-rooms/join", {
+      method: "POST",
+      body: join,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    await room.setReady(true);
+    expect((await host.createCustomRoom(body)).participantId).toBe(
+      room.participantId,
+    );
+    expect((await guest.joinCustomRoom(join)).id).toBe(room.id);
+    expect((await room.leave()).participants).toHaveLength(1);
+  });
+  it("再取得したパーティーで待機を取消し、破棄後の解散を送信しない", async () => {
+    const { client } = createClient();
+    const party = await client.createParty();
+    const ticket = await party.joinRankedQueue(integrationPool);
+    const restored = await client.getParty(party.id);
+    expect(await restored.cancelQueue()).toMatchObject({
+      id: ticket.id,
+      status: "cancelled",
+    });
+    restored.dispose();
+    await expect(restored.dissolve()).rejects.toMatchObject({
+      code: "CANCELLED",
+    });
+    expect((await party.refresh()).members).toHaveLength(1);
+  });
+  it("失効した招待は購読中と再接続後の双方から消える", async () => {
+    const { client } = createClient();
+    const party = await client.createParty();
+    const rev = party.revision;
+    await party.invite(crypto.randomUUID(), { ttlMs: 200 });
+    await waitForCondition(() => party.revision >= rev + 2);
+    expect(party.snapshot.invites).toHaveLength(0);
+    const restored = await client.getParty(party.id);
+    await restored.invite(crypto.randomUUID());
+    await waitForCondition(() => restored.revision >= rev + 3);
+    expect(restored.snapshot.invites).toHaveLength(1);
+  });
   it("2対2の全員が自身の参加者として同じ Room に接続する", async () => {
     const teams = await Promise.all(
       ["a", "b"].map(async (prefix) => {
@@ -539,6 +602,23 @@ describe("Workers Client SDK 横断統合", () => {
       (snapshot) => snapshot.participants.length === 1,
     );
     expect(host.snapshot.participants).toHaveLength(1);
+  });
+
+  it("ホスト移譲直後の再送だけが成功し、新規要求には現ホスト権限が必要", async () => {
+    const host = await createClient().client.createCustomRoom();
+    const guest = await createClient().client.joinCustomRoom({
+      roomId: host.id,
+    });
+    const options = { requestId: crypto.randomUUID() };
+    const first = await host.transferHost(guest.participantId, options);
+    expect(await host.transferHost(guest.participantId, options)).toEqual(
+      first,
+    );
+    await expect(
+      host.transferHost(guest.participantId, {
+        requestId: crypto.randomUUID(),
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
   it("kick された接続は次の変更を受け取らない", async () => {

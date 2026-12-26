@@ -96,7 +96,12 @@ export function elo(options: EloOptions = {}): EloEngine {
         );
       }
 
-      const deltaA = roundDelta(rawDeltaA);
+      // 下限でもゼロサムと整数差分を保つため、移動できる点数を敗者の残高に制限する。
+      const deltaA =
+        Math.max(
+          -Math.floor(normalizedInput.ratingA),
+          Math.min(Math.floor(normalizedInput.ratingB), roundDelta(rawDeltaA)),
+        ) || 0;
       const deltaB = deltaA === 0 ? 0 : -deltaA;
       const updatedRatingA = normalizedInput.ratingA + deltaA;
       const updatedRatingB = normalizedInput.ratingB + deltaB;
@@ -252,8 +257,16 @@ export function glicko2(options: Glicko2Options = {}): Glicko2Engine {
         config.tau,
       );
 
-      const deltaA = roundDelta(updateA.rawDelta);
-      const deltaB = roundDelta(updateB.rawDelta);
+      const deltaA =
+        Math.max(
+          -Math.floor(normalizedInput.ratingA),
+          roundDelta(updateA.rawDelta),
+        ) || 0;
+      const deltaB =
+        Math.max(
+          -Math.floor(normalizedInput.ratingB),
+          roundDelta(updateB.rawDelta),
+        ) || 0;
       const updatedRatingA = normalizedInput.ratingA + deltaA;
       const updatedRatingB = normalizedInput.ratingB + deltaB;
 

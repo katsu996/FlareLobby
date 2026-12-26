@@ -108,6 +108,54 @@ async function leaveRoom(
 }
 
 describe("カスタムルーム作成 Gateway", () => {
+  it("初回未接続の枠を解放し、保持期限後に非公開 Room の招待索引も削除する", async () => {
+    const owner = crypto.randomUUID();
+    const body = {
+      requestId: crypto.randomUUID(),
+      maxPlayers: 2,
+      joinMethod: "invitation",
+      visibility: "unlisted",
+    };
+    const { roomId, invitationCode } = await (
+      await createRoom(body, owner)
+    ).json<{ roomId: string; invitationCode: string }>();
+    const stub = env.FLARE_LOBBY_ROOMS.getByName(roomId);
+    expect(
+      (
+        await joinRoom(
+          { requestId: crypto.randomUUID(), invitationCode },
+          crypto.randomUUID(),
+        )
+      ).status,
+    ).toBe(200);
+    await runInDurableObject(
+      stub,
+      async (instance: RoomDurableObject, state) => {
+        const result = state.storage.sql.exec(
+          `UPDATE flarelobby_room_scheduled_operations SET due_at=0, payload_json=json_set(payload_json,'$.disconnectedAt','2000-01-01T00:00:00.000Z') WHERE json_extract(payload_json,'$.type')='participant_disconnect'`,
+        );
+        expect(result.rowsWritten).toBeGreaterThanOrEqual(2);
+        await instance.alarm();
+        expect(await instance.getSnapshot()).toMatchObject({
+          state: { status: "finished" },
+          participants: [],
+        });
+        state.storage.sql.exec(
+          `UPDATE flarelobby_room_scheduled_operations SET due_at=0 WHERE kind='room_retention'`,
+        );
+        await instance.alarm();
+      },
+    );
+    expect(await stub.getSnapshot()).toBeNull();
+    expect(
+      await env.FLARE_LOBBY_DB.prepare(
+        "SELECT 1 FROM flarelobby_custom_room_invitations WHERE room_id=?",
+      )
+        .bind(roomId)
+        .first(),
+    ).toBeNull();
+    expect((await createRoom(body, owner)).status).toBe(201);
+  });
   it("未認証要求を作成処理へ到達させない", async () => {
     const response = await SELF.fetch("https://example.test/v1/custom-rooms", {
       method: "POST",

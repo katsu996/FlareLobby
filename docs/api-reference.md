@@ -395,7 +395,8 @@ WebSocket 判定は `getPartyWebSocketRoute` と `upgradePartyEventsWebSocket` �
 | `registerMatchResult(database, pool, input, configuration?, maxRetries?)`                               | D1、Pool、`resultId`、`matchId`、A/B player、A 側 result             | `Promise<MatchResultRegistration>`     |
 | `recordMatchResult` / `applyMatchResult`                                                                | 上記の別名                                                           | 同じ                                   |
 | `registerTeamMatchResult(database, pool, input, configuration?, maxRetries?)` / `recordTeamMatchResult` | D1、Pool、`resultId`、`matchId`、両チームの ID と構成員、A 側 result | `Promise<TeamMatchResultRegistration>` |
-| `listMatchHistory(database, query)` / `getMatchHistory`                                                 | Pool、任意 player、cursor、limit/pageSize（最大 100）                | `Promise<MatchHistoryPage>`            |
+| `listMatchHistory(database, query)` / `getMatchHistory`                                                 | 1 対 1。Pool、任意 player、cursor、limit/pageSize（最大 100）        | `Promise<MatchHistoryPage>`            |
+| `getTeamMatchHistory(database, query)`                                                                  | チーム戦。同じ検索条件で全構成員の履歴を返す                         | `Promise<TeamMatchHistoryPage>`        |
 
 `MatchResultRegistration` は `match` と `applied` を返します。`applied: false` は同じ
 結果の再送です。Gateway の公開結果 API では A/B ID を本文から採用しません。

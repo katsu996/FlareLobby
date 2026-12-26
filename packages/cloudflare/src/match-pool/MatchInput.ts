@@ -199,7 +199,7 @@ export function parseTicketMembers(
       }
       return Object.freeze({
         id: member["id"],
-        ratingValue: member["ratingValue"],
+        ratingValue: Math.max(0, member["ratingValue"]),
       });
     }),
   );
@@ -747,7 +747,7 @@ function normalizeRating(
 
   if (
     typeof ratingValue !== "number" ||
-    !Number.isFinite(ratingValue) ||
+    ratingValue < 0 ||
     !Number.isSafeInteger(ratingValue)
   ) {
     throw new FlareLobbyError("INVALID_PAYLOAD", {

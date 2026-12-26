@@ -94,6 +94,11 @@ export async function authenticateHost(
     options,
   );
 
+  assertHost(actor);
+  return actor;
+}
+
+export function assertHost(actor: AuthenticatedRoomActor): void {
   if (
     actor.room.kind !== "custom" ||
     actor.room.hostParticipantId === null ||
@@ -104,8 +109,6 @@ export async function authenticateHost(
   ) {
     throw new FlareLobbyError("FORBIDDEN");
   }
-
-  return actor;
 }
 
 /**

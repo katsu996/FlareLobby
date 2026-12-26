@@ -1,4 +1,4 @@
-import { env, runInDurableObject } from "cloudflare:test";
+import { env, runInDurableObject, evictDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -45,6 +45,47 @@ interface TestMember {
 }
 
 describe("Party Durable Object", () => {
+  it("旧イベント表の連番と履歴を残して招待失効を記録する", async () => {
+    const stub = env.FLARE_LOBBY_PARTIES.getByName(newPartyId());
+    const leader = await createGatewayPrincipal(crypto.randomUUID());
+    await stub.createParty({
+      gatewayPrincipal: leader,
+      requestId: crypto.randomUUID(),
+    });
+    await runInDurableObject(stub, (_instance: PartyDurableObject, state) => {
+      state.storage.sql
+        .exec(`ALTER TABLE flarelobby_party_events RENAME TO original;
+        CREATE TABLE flarelobby_party_events(event_id INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT CHECK(type IN ('created','invite_created')),snapshot_json TEXT,party_revision INTEGER,occurred_at TEXT);
+        INSERT INTO flarelobby_party_events SELECT * FROM original;
+        DROP TABLE original;`);
+    });
+    await evictDurableObject(stub);
+    await stub.inviteMember({
+      gatewayPrincipal: leader,
+      requestId: crypto.randomUUID(),
+      playerId: crypto.randomUUID(),
+    });
+    await runInDurableObject(
+      stub,
+      async (instance: PartyDurableObject, state) => {
+        state.storage.sql.exec(
+          "UPDATE flarelobby_party_invites SET expires_at_ms=0",
+        );
+        await instance.alarm();
+        expect(
+          state.storage.sql
+            .exec(
+              "SELECT event_id,type FROM flarelobby_party_events ORDER BY event_id",
+            )
+            .toArray(),
+        ).toEqual([
+          { event_id: 1, type: "created" },
+          { event_id: 2, type: "invite_created" },
+          { event_id: 3, type: "invite_expired" },
+        ]);
+      },
+    );
+  });
   it("最後の1枠を同時に受諾しても一方だけが所属する", async () => {
     const stub = env.FLARE_LOBBY_PARTIES.getByName(newPartyId());
     const leader = await createGatewayPrincipal(crypto.randomUUID());
