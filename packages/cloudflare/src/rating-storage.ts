@@ -1,11 +1,5 @@
 import { FlareLobbyError } from "@flarelobby/core";
-import type {
-  Glicko2Calculation,
-  MatchmakingPool,
-  Rating,
-  RatingCalculation,
-  RatingResult,
-} from "@flarelobby/core";
+import type { MatchmakingPool, Rating, RatingResult } from "@flarelobby/core";
 import type {
   RatingAlgorithm,
   RatingConfiguration,
@@ -984,46 +978,56 @@ function createDeviationBinds(
   return [null, null];
 }
 /** 版条件付きレーティング更新の SQL です。Glicko-2 では RD とボラティリティも更新します。 */
-export function createRatingUpdateSql(
-  configuration: Required<RatingConfiguration>,
-  gateTable: string,
-): string {
-  const setState =
-    configuration.algorithm === "glicko-2"
-      ? `SET rating_value = ?, rating_deviation = ?, rating_volatility = ?,
+export function prepareRatingUpdates(
+  database: D1Database,
+  gateTable: "flarelobby_rating_matches" | "flarelobby_team_rating_matches",
+  pool: MatchmakingPool,
+  matchId: string,
+  now: number,
+  participants: readonly {
+    playerId: string;
+    ratingBefore: number;
+    delta: number;
+    versionBefore: number;
+    updatedDeviation: number | null;
+    updatedVolatility: number | null;
+  }[],
+): D1PreparedStatement[] {
+  return participants.map((participant) => {
+    const { updatedDeviation, updatedVolatility } = participant;
+    const state =
+      updatedDeviation === null || updatedVolatility === null
+        ? []
+        : [updatedDeviation, updatedVolatility];
+    const setState =
+      state.length > 0
+        ? `SET rating_value = ?, rating_deviation = ?, rating_volatility = ?,
                version = version + 1, updated_at = ?`
-      : `SET rating_value = ?, version = version + 1, updated_at = ?`;
+        : `SET rating_value = ?, version = version + 1, updated_at = ?`;
 
-  return `UPDATE flarelobby_ratings
+    return database
+      .prepare(`UPDATE flarelobby_ratings
              ${setState}
              WHERE player_id = ? AND game_id = ? AND season_id = ?
                AND pool_id = ? AND mode = ? AND region = ? AND version = ?
                AND EXISTS (
                  SELECT 1 FROM ${gateTable}
                  WHERE match_id = ?
-               )`;
-}
-
-/** レーティング更新の RD・ボラティリティ束縛値です。ELO では空配列です。 */
-export function createRatingUpdateExtraBinds(
-  configuration: Required<RatingConfiguration>,
-  calculation: RatingCalculation,
-  slot: "A" | "B",
-): readonly number[] {
-  if (configuration.algorithm !== "glicko-2") {
-    return [];
-  }
-
-  const glickoCalculation = calculation as Glicko2Calculation;
-
-  return [
-    slot === "A"
-      ? glickoCalculation.updatedDeviationA
-      : glickoCalculation.updatedDeviationB,
-    slot === "A"
-      ? glickoCalculation.updatedVolatilityA
-      : glickoCalculation.updatedVolatilityB,
-  ];
+               )`)
+      .bind(
+        participant.ratingBefore + participant.delta,
+        ...state,
+        now,
+        participant.playerId,
+        pool.gameId,
+        pool.seasonId,
+        pool.id,
+        pool.mode,
+        pool.region,
+        participant.versionBefore,
+        matchId,
+      );
+  });
 }
 
 function firstResultRow(
