@@ -3,90 +3,40 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createFlareLobbyClient,
   type FetchImplementation,
-  type WebSocketConstructor,
 } from "../src/index.js";
 
-class FakeWebSocket {
-  public static instances: FakeWebSocket[] = [];
-  public static autoOpen = true;
-
-  public readonly url: string;
-  public readonly protocols: string | string[] | undefined;
-  public readonly sent: string[] = [];
-  public readyState = 0;
-
-  private readonly listeners = new Map<string, Set<EventListener>>();
-
-  public constructor(url: string, protocols?: string | string[]) {
-    this.url = url;
-    this.protocols = protocols;
-    FakeWebSocket.instances.push(this);
-
-    if (FakeWebSocket.autoOpen) {
-      queueMicrotask(() => this.emit("open", new Event("open")));
-    }
-  }
-
-  public addEventListener(type: string, listener: EventListener): void {
-    const listeners = this.listeners.get(type) ?? new Set<EventListener>();
-    listeners.add(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  public removeEventListener(type: string, listener: EventListener): void {
-    this.listeners.get(type)?.delete(listener);
-  }
-
-  public send(data: string): void {
-    if (this.readyState !== 1) {
-      throw new Error("socket is not open");
-    }
-    this.sent.push(data);
-  }
-
-  public close(code?: number, reason?: string): void {
-    if (this.readyState === 3) {
-      return;
-    }
-
-    this.readyState = 3;
-    this.emit(
-      "close",
-      new CloseEvent("close", {
-        code: code ?? 1000,
-        reason: reason ?? "",
-      }),
-    );
-  }
-
-  public open(): void {
-    this.readyState = 1;
-    this.emit("open", new Event("open"));
-  }
-
-  public receive(data: string): void {
-    this.emit("message", new MessageEvent("message", { data }));
-  }
-
-  public emit(type: string, event: Event): void {
-    for (const listener of this.listeners.get(type) ?? []) {
-      listener(event);
-    }
-
-    if (type === "open") {
-      this.readyState = 1;
-    }
-  }
-}
-
-const fakeWebSocketConstructor =
-  FakeWebSocket as unknown as WebSocketConstructor;
+import {
+  FakeWebSocket,
+  webSocket as fakeWebSocketConstructor,
+} from "./fixtures/fake-websocket.js";
 
 describe("@flarelobby/client", () => {
   beforeEach(() => {
-    FakeWebSocket.instances = [];
-    FakeWebSocket.autoOpen = true;
+    FakeWebSocket.reset();
   });
+
+  it.each(["party", "ticket"])(
+    "%s のトークン取得中の中止では POST を送信しない",
+    async (kind) => {
+      const controller = new AbortController();
+      const getAccessToken = vi.fn(() => Promise.resolve("token"));
+      const fetch = vi.fn(async () => Response.json({}));
+      const client = createFlareLobbyClient({
+        endpoint: "https://example.test",
+        getAccessToken,
+        fetch,
+      });
+      const options = { signal: controller.signal };
+      const pending =
+        kind === "party"
+          ? client.joinParty({ partyId: "p", token: "t" }, options)
+          : client.joinMatchmaking("pool", options);
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ code: "CANCELLED" });
+      expect(fetch).not.toHaveBeenCalled();
+      expect(getAccessToken).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("期限未設定でもトークンの取得待ちに破棄した要求を送信しない", async () => {
     let release!: (token: string) => void;
@@ -834,7 +784,7 @@ describe("@flarelobby/client", () => {
     const closeErrors: Array<{ code: string }> = [];
     connection.onClose((error) => closeErrors.push(error));
 
-    socket?.emit("error", new Event("error"));
+    socket?.dispatchEvent(new Event("error"));
 
     expect(closeErrors).toHaveLength(1);
     expect(closeErrors[0]?.code).toBe("CONNECTION_FAILED");
@@ -849,8 +799,7 @@ describe("@flarelobby/client", () => {
     });
     const firstConnection = await firstClient.connect("/v1/rooms/room-1/ws");
     const firstSocket = FakeWebSocket.instances[0];
-    firstSocket?.emit(
-      "message",
+    firstSocket?.dispatchEvent(
       new MessageEvent("message", { data: { broken: true } }),
     );
     expect(firstConnection.closed).toBe(true);
@@ -1283,8 +1232,16 @@ describe("@flarelobby/client", () => {
         revision: 0,
         participants: [],
         teams: [],
-        state: { status: "open" },
-        room: { id: "room-1", kind: "custom" },
+        state: { status: "waiting" },
+        room: {
+          id: "room-1",
+          kind: "custom",
+          visibility: "public",
+          invitationCode: "ABC123",
+          settings: {},
+          metadata: {},
+        },
+        host: { participantId: "participant-1", playerId: "p" },
       },
     };
     const fetchImplementation: FetchImplementation = vi.fn(async () =>
@@ -1332,7 +1289,7 @@ describe("@flarelobby/client", () => {
       // WebSocket 生成まで処理を進めてから error イベントを発生させます。
       await vi.advanceTimersByTimeAsync(0);
       const socket = FakeWebSocket.instances.at(-1);
-      socket?.emit("error", new Event("error"));
+      socket?.dispatchEvent(new Event("error"));
 
       await expect(partyPromise).rejects.toMatchObject({
         code: "CONNECTION_FAILED",

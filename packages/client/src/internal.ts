@@ -1,12 +1,15 @@
 import { FlareLobbyError } from "@flarelobby/core";
-import type {
-  AnyFlareLobbyApp,
-  FlareLobbyApp,
-  RoomSnapshot,
-  JsonObject,
-  JsonValue,
-  RequestId,
-} from "@flarelobby/core";
+import type { JsonObject, JsonValue, RequestId } from "@flarelobby/core";
+export interface JoinTransport {
+  requestIdFactory(): RequestId;
+  postJoin(
+    path: string,
+    body: JsonValue,
+    requestId: RequestId,
+    signal?: AbortSignal,
+  ): Promise<unknown>;
+}
+
 export function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
@@ -25,28 +28,6 @@ export function compactJsonObject(
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function isRoomSnapshot<TApp extends AnyFlareLobbyApp = FlareLobbyApp>(
-  value: unknown,
-): value is RoomSnapshot<TApp> {
-  if (!isRecord(value)) {
-    return false;
-  }
-
-  const state = value["state"];
-  const room = value["room"];
-  return (
-    Number.isSafeInteger(value["revision"]) &&
-    (value["revision"] as number) >= 0 &&
-    Array.isArray(value["participants"]) &&
-    Array.isArray(value["teams"]) &&
-    isRecord(state) &&
-    isNonEmptyString(state["status"]) &&
-    isRecord(room) &&
-    isNonEmptyString(room["id"]) &&
-    (room["kind"] === "custom" || room["kind"] === "match")
-  );
 }
 
 export function deepFreeze<TValue>(

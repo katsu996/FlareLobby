@@ -4,87 +4,9 @@ import type { RoomSnapshot } from "@flarelobby/core";
 import {
   createFlareLobbyClient,
   type FetchImplementation,
-  type WebSocketConstructor,
 } from "../src/index.js";
 
-class FakeWebSocket {
-  public static instances: FakeWebSocket[] = [];
-  public static autoOpen = true;
-
-  public readonly sent: string[] = [];
-  public readyState = 0;
-
-  private readonly listeners = new Map<string, Set<EventListener>>();
-
-  public constructor(
-    public readonly url: string,
-    public readonly protocols?: string | string[],
-  ) {
-    FakeWebSocket.instances.push(this);
-    if (FakeWebSocket.autoOpen) {
-      queueMicrotask(() => this.open());
-    }
-  }
-
-  public addEventListener(type: string, listener: EventListener): void {
-    const listeners = this.listeners.get(type) ?? new Set<EventListener>();
-    listeners.add(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  public removeEventListener(type: string, listener: EventListener): void {
-    this.listeners.get(type)?.delete(listener);
-  }
-
-  public send(data: string): void {
-    if (this.readyState !== 1) {
-      throw new Error("socket is not open");
-    }
-    this.sent.push(data);
-  }
-
-  public close(code?: number, reason?: string): void {
-    if (this.readyState === 3) {
-      return;
-    }
-
-    this.readyState = 3;
-    this.emit(
-      "close",
-      new CloseEvent("close", {
-        code: code ?? 1000,
-        reason: reason ?? "",
-      }),
-    );
-  }
-
-  public receive(value: unknown): void {
-    this.emit(
-      "message",
-      new MessageEvent("message", { data: JSON.stringify(value) }),
-    );
-  }
-
-  public open(): void {
-    if (this.readyState === 1) {
-      return;
-    }
-
-    this.emit("open", new Event("open"));
-  }
-
-  private emit(type: string, event: Event): void {
-    for (const listener of this.listeners.get(type) ?? []) {
-      listener(event);
-    }
-
-    if (type === "open") {
-      this.readyState = 1;
-    }
-  }
-}
-
-const webSocket = FakeWebSocket as unknown as WebSocketConstructor;
+import { FakeWebSocket, webSocket } from "./fixtures/fake-websocket.js";
 
 function createSnapshot(
   revision: number,
@@ -101,7 +23,10 @@ function createSnapshot(
 
   return {
     revision,
-    state: { status: options.status ?? "waiting" } as RoomSnapshot["state"],
+    state:
+      options.status === "finished"
+        ? { status: "finished", finishedAt: new Date().toISOString() }
+        : { status: "waiting" },
     room: {
       id: roomId,
       kind: "custom",
@@ -207,8 +132,7 @@ async function flushAsync(times = 3): Promise<void> {
 
 describe("@flarelobby/client custom room API", () => {
   beforeEach(() => {
-    FakeWebSocket.instances = [];
-    FakeWebSocket.autoOpen = true;
+    FakeWebSocket.reset();
   });
 
   it("作成・招待参加・観戦参加・一覧取得を公開メソッドから利用できる", async () => {
@@ -812,6 +736,58 @@ describe("@flarelobby/client custom room API", () => {
     ).rejects.toMatchObject({ code: "CONFLICT" });
   });
 
+  it.each([true, false])(
+    "dispose で接続中・再接続待ちの Room を終了する（切断済み: %s）",
+    async (drop) => {
+      vi.useFakeTimers();
+      try {
+        const client = createClient(async () => creationResponse());
+        const room = await client.createCustomRoom();
+        if (drop) FakeWebSocket.instances[0]!.drop();
+        client.dispose();
+        expect(room.closed).toBe(true);
+        expect(room.connectionStatus).toBe("disconnected");
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("不正な再接続設定は作成・参加を送信する前に拒否する", async () => {
+    const fetch = vi.fn(async () => creationResponse());
+    const client = createClient(fetch);
+    const reconnect = { jitterRatio: 2 };
+    await expect(client.createCustomRoom({ reconnect })).rejects.toMatchObject({
+      code: "INVALID_PAYLOAD",
+    });
+    await expect(
+      client.joinCustomRoom({ roomId: "r", reconnect }),
+    ).rejects.toMatchObject({ code: "INVALID_PAYLOAD" });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(FakeWebSocket.instances).toHaveLength(0);
+  });
+
+  it.each([
+    { participants: [null] },
+    { teams: [{}] },
+    { host: null },
+    { state: { status: "open" } },
+    { state: { status: "finished" } },
+    { room: { ...createSnapshot(0).room, id: "other" } },
+  ])("不正な Snapshot は接続前に拒否する %j", async (fields) => {
+    const client = createClient(async () =>
+      Response.json({
+        ...(await creationResponse().json()),
+        snapshot: { ...createSnapshot(0), ...fields },
+      }),
+    );
+    await expect(client.createCustomRoom()).rejects.toMatchObject({
+      code: "CONNECTION_FAILED",
+    });
+    expect(FakeWebSocket.instances).toHaveLength(0);
+  });
+
   it("不正な再接続設定は INVALID_PAYLOAD で拒否される", async () => {
     const client = createClient(vi.fn(async () => creationResponse()));
 
@@ -899,7 +875,18 @@ describe("@flarelobby/client custom room API", () => {
     const base = createSnapshot(2);
     const matchSnapshot = {
       ...base,
-      room: { ...base.room, kind: "match" },
+      room: {
+        ...base.room,
+        kind: "match",
+        matchId: "m",
+        pool: {
+          id: "p",
+          gameId: "g",
+          seasonId: "s",
+          mode: "duel",
+          region: "jp",
+        },
+      },
     } as unknown as RoomSnapshot;
     FakeWebSocket.instances[0]?.receive({
       protocolVersion: 1,

@@ -3,84 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createFlareLobbyClient,
   type FetchImplementation,
-  type WebSocketConstructor,
 } from "../src/index.js";
 
-class FakeWebSocket {
-  public static instances: FakeWebSocket[] = [];
-  public static autoOpen = true;
-
-  public readonly url: string;
-  public readonly protocols: string | string[] | undefined;
-  public readonly sent: string[] = [];
-  public readyState = 0;
-
-  private readonly listeners = new Map<string, Set<EventListener>>();
-
-  public constructor(url: string, protocols?: string | string[]) {
-    this.url = url;
-    this.protocols = protocols;
-    FakeWebSocket.instances.push(this);
-
-    if (FakeWebSocket.autoOpen) {
-      queueMicrotask(() => this.emit("open", new Event("open")));
-    }
-  }
-
-  public addEventListener(type: string, listener: EventListener): void {
-    const listeners = this.listeners.get(type) ?? new Set<EventListener>();
-    listeners.add(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  public removeEventListener(type: string, listener: EventListener): void {
-    this.listeners.get(type)?.delete(listener);
-  }
-
-  public send(data: string): void {
-    if (this.readyState !== 1) {
-      throw new Error("socket is not open");
-    }
-    this.sent.push(data);
-  }
-
-  public close(code?: number, reason?: string): void {
-    if (this.readyState === 3) {
-      return;
-    }
-
-    this.readyState = 3;
-    this.emit(
-      "close",
-      new CloseEvent("close", {
-        code: code ?? 1000,
-        reason: reason ?? "",
-      }),
-    );
-  }
-
-  public open(): void {
-    this.readyState = 1;
-    this.emit("open", new Event("open"));
-  }
-
-  public receive(data: string): void {
-    this.emit("message", new MessageEvent("message", { data }));
-  }
-
-  public emit(type: string, event: Event): void {
-    for (const listener of this.listeners.get(type) ?? []) {
-      listener(event);
-    }
-
-    if (type === "open") {
-      this.readyState = 1;
-    }
-  }
-}
-
-const fakeWebSocketConstructor =
-  FakeWebSocket as unknown as WebSocketConstructor;
+import {
+  FakeWebSocket,
+  webSocket as fakeWebSocketConstructor,
+} from "./fixtures/fake-websocket.js";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -94,8 +22,7 @@ function deferred<T>() {
 
 describe("client timeout", () => {
   beforeEach(() => {
-    FakeWebSocket.instances = [];
-    FakeWebSocket.autoOpen = true;
+    FakeWebSocket.reset();
     vi.useFakeTimers();
   });
 
@@ -752,8 +679,7 @@ describe("client timeout", () => {
 
 describe("client timeout edge branches", () => {
   beforeEach(() => {
-    FakeWebSocket.instances = [];
-    FakeWebSocket.autoOpen = true;
+    FakeWebSocket.reset();
     vi.useFakeTimers();
   });
 
@@ -919,8 +845,7 @@ describe("client timeout edge branches", () => {
     expect(FakeWebSocket.instances[0]?.readyState).toBe(3);
 
     // 正常時はタイマーを残さない。
-    FakeWebSocket.instances = [];
-    FakeWebSocket.autoOpen = true;
+    FakeWebSocket.reset();
     const okClient = createFlareLobbyClient({
       endpoint: "https://example.test",
       getAccessToken: () => "token",
@@ -1022,8 +947,7 @@ describe("client timeout edge branches", () => {
 
 describe("client timeout additional branches", () => {
   beforeEach(() => {
-    FakeWebSocket.instances = [];
-    FakeWebSocket.autoOpen = true;
+    FakeWebSocket.reset();
     vi.useFakeTimers();
   });
 
@@ -1121,7 +1045,7 @@ describe("client timeout additional branches", () => {
         break;
       }
     }
-    FakeWebSocket.instances[0]?.emit("error", new Event("error"));
+    FakeWebSocket.instances[0]?.dispatchEvent(new Event("error"));
     await errorAssertion;
     expect(vi.getTimerCount()).toBe(0);
     errorClient.dispose();
@@ -1130,8 +1054,7 @@ describe("client timeout additional branches", () => {
 
 describe("client timeout remaining branches", () => {
   beforeEach(() => {
-    FakeWebSocket.instances = [];
-    FakeWebSocket.autoOpen = true;
+    FakeWebSocket.reset();
     vi.useFakeTimers();
   });
 

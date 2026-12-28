@@ -4,8 +4,13 @@ import {
   isNonEmptyString,
   deepFreeze,
   requestSignalOptions,
-  isRoomSnapshot,
 } from "./internal.js";
+import {
+  isRoomSnapshot,
+  parseCreationResult,
+  parseJoinResult,
+  parseListPage,
+} from "./room-response.js";
 import {
   normalizeRoomReconnectOptions,
   reconnectDelay,
@@ -315,6 +320,7 @@ export interface CustomRoomTransport<
     token: string,
   ): Promise<FlareLobbyWebSocketConnection<TApp>>;
   readonly reconnectOptions?: RoomReconnectOptions;
+  readonly disposeSignal: AbortSignal;
 }
 
 export interface CustomRoomClientApi<
@@ -348,6 +354,10 @@ async function createCustomRoom<TApp extends AnyFlareLobbyApp>(
   transport: CustomRoomTransport<TApp>,
   options: CustomRoomCreationOptions<TApp>,
 ): Promise<HostRoom<TApp>> {
+  const reconnect = normalizeRoomReconnectOptions(
+    options.reconnect ?? transport.reconnectOptions,
+    "detailed",
+  );
   const result = parseCreationResult<TApp>(
     await transport.request<unknown>("/v1/custom-rooms", {
       method: "POST",
@@ -362,7 +372,7 @@ async function createCustomRoom<TApp extends AnyFlareLobbyApp>(
     result,
     "host",
     options.signal,
-    options.reconnect,
+    reconnect,
   ) as Promise<HostRoom<TApp>>;
 }
 
@@ -374,6 +384,10 @@ async function joinCustomRoom<TApp extends AnyFlareLobbyApp>(
     typeof codeOrOptions === "string"
       ? { invitationCode: codeOrOptions }
       : codeOrOptions;
+  const reconnect = normalizeRoomReconnectOptions(
+    options.reconnect ?? transport.reconnectOptions,
+    "detailed",
+  );
   const result = parseJoinResult<TApp>(
     await transport.request<unknown>("/v1/custom-rooms/join", {
       method: "POST",
@@ -384,13 +398,7 @@ async function joinCustomRoom<TApp extends AnyFlareLobbyApp>(
   );
 
   const role = result.role === "spectator" ? "spectator" : "player";
-  return createRoomHandle(
-    transport,
-    result,
-    role,
-    options.signal,
-    options.reconnect,
-  );
+  return createRoomHandle(transport, result, role, options.signal, reconnect);
 }
 
 async function listCustomRooms<TApp extends AnyFlareLobbyApp>(
@@ -490,7 +498,7 @@ export async function createRoomHandle<TApp extends AnyFlareLobbyApp>(
   result: RoomConnectionResult<TApp>,
   initialRole: "host" | CustomRoomParticipantRole,
   signal: AbortSignal | undefined,
-  reconnectOptions: RoomReconnectOptions | undefined,
+  reconnectOptions: Required<RoomReconnectOptions>,
 ): Promise<Room<TApp>> {
   const connection = await transport.connectWithToken(
     result.websocketUrl,
@@ -500,6 +508,10 @@ export async function createRoomHandle<TApp extends AnyFlareLobbyApp>(
     },
     result.joinToken,
   );
+  if (transport.disposeSignal.aborted || signal?.aborted) {
+    connection.close(1000, "room cancelled");
+    throw new FlareLobbyError("CANCELLED");
+  }
   const room = new RoomImpl(
     transport,
     connection,
@@ -509,7 +521,7 @@ export async function createRoomHandle<TApp extends AnyFlareLobbyApp>(
     result.joinToken,
     result.websocketUrl,
     result.snapshot,
-    reconnectOptions ?? transport.reconnectOptions,
+    reconnectOptions,
   );
 
   return room as unknown as Room<TApp>;
@@ -522,77 +534,6 @@ export interface RoomConnectionResult<TApp extends AnyFlareLobbyApp> {
   readonly joinToken: string;
   readonly websocketUrl: string;
   readonly snapshot: RoomSnapshot<TApp>;
-}
-
-interface RoomCreationConnectionResult<
-  TApp extends AnyFlareLobbyApp,
-> extends RoomConnectionResult<TApp> {
-  readonly role: "player";
-  readonly joinMethod: CustomRoomJoinMethod;
-  readonly invitationCode: string | null;
-}
-
-function parseCreationResult<TApp extends AnyFlareLobbyApp>(
-  value: unknown,
-): RoomCreationConnectionResult<TApp> {
-  if (
-    !isRecord(value) ||
-    !isNonEmptyString(value["roomId"]) ||
-    !isNonEmptyString(value["participantId"]) ||
-    value["role"] !== "player" ||
-    !isCustomRoomJoinMethod(value["joinMethod"]) ||
-    (value["invitationCode"] !== null &&
-      !isNonEmptyString(value["invitationCode"])) ||
-    !isNonEmptyString(value["joinToken"]) ||
-    !isNonEmptyString(value["websocketUrl"]) ||
-    !isRoomSnapshot<TApp>(value["snapshot"])
-  ) {
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-
-  return value as unknown as RoomCreationConnectionResult<TApp>;
-}
-
-function parseJoinResult<TApp extends AnyFlareLobbyApp>(
-  value: unknown,
-): RoomConnectionResult<TApp> {
-  if (
-    !isRecord(value) ||
-    !isNonEmptyString(value["roomId"]) ||
-    !isNonEmptyString(value["participantId"]) ||
-    !isCustomRoomParticipantRole(value["role"]) ||
-    !isNonEmptyString(value["joinToken"]) ||
-    !isNonEmptyString(value["websocketUrl"]) ||
-    !isRoomSnapshot<TApp>(value["snapshot"])
-  ) {
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-
-  return value as unknown as RoomConnectionResult<TApp>;
-}
-
-function parseListPage<TApp extends AnyFlareLobbyApp>(
-  value: unknown,
-): CustomRoomListPage<TApp> {
-  if (!isRecord(value)) {
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-
-  const rawRooms = value["rooms"] ?? value["items"];
-  const rawCursor = value["nextCursor"] ?? value["cursor"] ?? null;
-
-  if (
-    !Array.isArray(rawRooms) ||
-    !rawRooms.every((room) => isRecord(room)) ||
-    (rawCursor !== null && !isNonEmptyString(rawCursor))
-  ) {
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-
-  return deepFreeze({
-    rooms: rawRooms as unknown as readonly CustomRoomSummary<TApp>[],
-    nextCursor: rawCursor as string | null,
-  });
 }
 
 interface ParsedRoomSnapshotEvent<TApp extends AnyFlareLobbyApp> {
@@ -617,7 +558,7 @@ class RoomImpl<
   private closeRequestedForReconnect:
     | FlareLobbyWebSocketConnection<TApp>
     | undefined;
-  private readonly reconnectOptions: Required<RoomReconnectOptions>;
+  private readonly onDispose = () => this.markClosed();
   private readonly snapshotListeners = new Set<RoomSnapshotListener<TApp>>();
   private readonly eventListeners = new Map<string, Set<RoomEventListener>>();
   private readonly messageListeners = new Map<
@@ -635,15 +576,14 @@ class RoomImpl<
     private readonly joinToken: string,
     private readonly websocketUrl: string,
     snapshot: RoomSnapshot<TApp>,
-    reconnectOptions: RoomReconnectOptions | undefined,
+    private readonly reconnectOptions: Required<RoomReconnectOptions>,
   ) {
     this.participantRoleState = participantRole;
     this.snapshotState = freezeSnapshot(snapshot);
     this.connection = connection;
-    this.reconnectOptions = normalizeRoomReconnectOptions(
-      reconnectOptions,
-      "detailed",
-    );
+    transport.disposeSignal.addEventListener("abort", this.onDispose, {
+      once: true,
+    });
     this.attachConnection(connection);
     if (!this.reconnectingState && !this.closedState) {
       this.setStatus("connected");
@@ -1051,7 +991,11 @@ class RoomImpl<
   private handleEvent(event: ServerEventEnvelope): void {
     if (event.event === ROOM_SNAPSHOT_EVENT) {
       const parsed = parseRoomSnapshotEvent<TApp>(event.payload);
-      if (parsed === null || event.revision !== parsed.snapshot.revision) {
+      if (
+        parsed === null ||
+        parsed.snapshot.room.id !== this.id ||
+        event.revision !== parsed.snapshot.revision
+      ) {
         this.requestResync();
         return;
       }
@@ -1065,9 +1009,7 @@ class RoomImpl<
         event.revision,
       );
       // 接続時の完全 Snapshot だけは履歴の欠落を飛び越えて復旧できます。
-      const complete =
-        parsed.resumeToken !== undefined &&
-        parsed.snapshot.room.id === this.snapshotState.room.id;
+      const complete = parsed.resumeToken !== undefined;
       if (
         (revisionStatus === "gap" && !complete) ||
         revisionStatus === "out_of_order"
@@ -1114,8 +1056,7 @@ class RoomImpl<
   }
 
   private replaceSnapshot(value: unknown): RoomSnapshot<TApp> {
-    /* v8 ignore next -- 呼び出し前に同一の検証を通過しているため、ここでの失敗は起きない防御です。 */
-    if (!isRoomSnapshot<TApp>(value)) {
+    if (!isRoomSnapshot<TApp>(value, this.id)) {
       throw new FlareLobbyError("CONNECTION_FAILED");
     }
 
@@ -1170,6 +1111,7 @@ class RoomImpl<
       return;
     }
 
+    this.transport.disposeSignal.removeEventListener("abort", this.onDispose);
     this.cancelReconnectTimer();
     this.reconnectingState = false;
     this.closedState = true;
@@ -1180,18 +1122,7 @@ class RoomImpl<
   }
 
   private markClosed(): void {
-    /* v8 ignore next -- 終了操作は開放状態でのみ受け付けるため、二重の終了遷移は起きない防御です。 */
-    if (this.closedState) {
-      return;
-    }
-
-    this.cancelReconnectTimer();
-    this.reconnectingState = false;
-    this.closedState = true;
-    this.unsubscribeConnectionEvents();
-    this.unsubscribeConnectionClose();
-    this.setStatus("disconnected");
-    this.clearListeners();
+    this.markDisconnected();
     this.connection.close(1000, "room closed");
   }
 
@@ -1200,10 +1131,8 @@ class RoomImpl<
       return;
     }
 
-    /* v8 ignore start -- 終了操作は接続中の部屋のみ受付のため、待機中の取り消しは起きない防御です。 */
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
-    /* v8 ignore stop */
   }
 
   private clearListeners(): void {
@@ -1265,10 +1194,6 @@ function parseRoomGameMessage<TApp extends AnyFlareLobbyApp>(
 
 function toJsonValue(value: JsonValue | object): JsonValue {
   return value as JsonValue;
-}
-
-function isCustomRoomJoinMethod(value: unknown): value is CustomRoomJoinMethod {
-  return value === "public" || value === "invitation" || value === "password";
 }
 
 function isCustomRoomParticipantRole(

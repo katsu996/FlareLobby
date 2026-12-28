@@ -12,74 +12,7 @@ import type {
   RoomSnapshot,
 } from "@flarelobby/core";
 
-class FakeWebSocket {
-  public static instances: FakeWebSocket[] = [];
-  public static autoOpen = true;
-
-  public readonly url: string;
-  public readonly protocols: string | string[] | undefined;
-  public readonly sent: string[] = [];
-  public readyState = 0;
-
-  private readonly listeners = new Map<string, Set<EventListener>>();
-
-  public constructor(url: string, protocols?: string | string[]) {
-    this.url = url;
-    this.protocols = protocols;
-    FakeWebSocket.instances.push(this);
-
-    if (FakeWebSocket.autoOpen) {
-      queueMicrotask(() => this.open());
-    }
-  }
-
-  public addEventListener(type: string, listener: EventListener): void {
-    const listeners = this.listeners.get(type) ?? new Set<EventListener>();
-    listeners.add(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  public removeEventListener(type: string, listener: EventListener): void {
-    this.listeners.get(type)?.delete(listener);
-  }
-
-  public send(data: string): void {
-    if (this.readyState !== 1) {
-      throw new Error("socket is not open");
-    }
-    this.sent.push(data);
-  }
-
-  public close(code = 1000, reason = ""): void {
-    if (this.readyState === 3) {
-      return;
-    }
-    this.readyState = 3;
-    this.emit("close", new CloseEvent("close", { code, reason }));
-  }
-
-  public open(): void {
-    this.readyState = 1;
-    this.emit("open", new Event("open"));
-  }
-
-  public drop(code = 1006): void {
-    this.readyState = 3;
-    this.emit("close", new CloseEvent("close", { code }));
-  }
-
-  public receive(data: string): void {
-    this.emit("message", new MessageEvent("message", { data }));
-  }
-
-  private emit(type: string, event: Event): void {
-    for (const listener of this.listeners.get(type) ?? []) {
-      listener(event);
-    }
-  }
-}
-
-const webSocket = FakeWebSocket as unknown as WebSocketConstructor;
+import { FakeWebSocket, webSocket } from "./fixtures/fake-websocket.js";
 
 const pool: MatchmakingPool = {
   id: "ranked-1v1",
@@ -219,8 +152,7 @@ function event(ticket: CoreMatchmakingTicket, sequence: number): string {
 
 describe("@flarelobby/client matchmaking", () => {
   beforeEach(() => {
-    FakeWebSocket.instances = [];
-    FakeWebSocket.autoOpen = true;
+    FakeWebSocket.reset();
   });
 
   afterEach(() => {
@@ -1077,6 +1009,51 @@ describe("@flarelobby/client matchmaking", () => {
     expect(connectionAttempts).toBe(2);
   });
 
+  it("中止済みの待機を追加しても既存の待機者はキャンセルしない", async () => {
+    const { fetch } = createFetch();
+    const client = createFlareLobbyClient({
+      endpoint: "https://example.test",
+      getAccessToken: () => "token",
+      fetch,
+      webSocket,
+    });
+    const ticket = await client.joinMatchmaking(pool);
+    const waiting = expect(ticket.waitForMatch()).rejects.toMatchObject({
+      code: "CANCELLED",
+    });
+    await expect(
+      ticket.waitForMatch({ signal: AbortSignal.abort() }),
+    ).rejects.toMatchObject({ code: "CANCELLED" });
+    expect(ticket.status).toBe("waiting");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    client.dispose();
+    await waiting;
+  });
+
+  it.each([
+    [4403, "FORBIDDEN"],
+    [1006, "CONNECTION_FAILED"],
+  ] as const)(
+    "再接続しない切断 %i で findMatch の待機を終了する",
+    async (code, expected) => {
+      const { fetch } = createFetch();
+      const client = createFlareLobbyClient({
+        endpoint: "https://example.test",
+        getAccessToken: () => "token",
+        fetch,
+        webSocket,
+      });
+      const result = client
+        .findMatch(pool, { reconnect: { maxAttempts: 0 } })
+        .catch((error) => error.code);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      FakeWebSocket.instances[0]!.drop(code);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      client.dispose();
+      expect(await result).toBe(expected);
+    },
+  );
+
   it("複数待機者の一部を中断してもサーバー側キャンセルは要求しない", async () => {
     const { fetch } = createFetch();
     const client = createFlareLobbyClient({
@@ -1476,10 +1453,13 @@ describe("@flarelobby/client matchmaking", () => {
     const ticket = await client.joinMatchmaking(pool, {
       reconnect: { maxAttempts: 2, baseDelayMs: 100, jitterRatio: 0 },
     });
+    const waiting = ticket.waitForMatch().catch((error) => error.code);
     FakeWebSocket.instances[0]?.drop();
 
     await vi.advanceTimersByTimeAsync(100);
     await vi.advanceTimersByTimeAsync(300);
+    client.dispose();
+    expect(await waiting).toBe("CONNECTION_FAILED");
 
     expect(socketCount).toBeGreaterThanOrEqual(3);
     expect(FakeWebSocket.instances).toHaveLength(1);

@@ -4,84 +4,9 @@ import type { RoomSnapshot } from "@flarelobby/core";
 import {
   createFlareLobbyClient,
   type FetchImplementation,
-  type WebSocketConstructor,
 } from "../src/index.js";
 
-class FakeWebSocket {
-  public static instances: FakeWebSocket[] = [];
-  public static failOpenCount = 0;
-
-  public readonly sent: string[] = [];
-  public readyState = 0;
-
-  public constructor(
-    public readonly url: string,
-    public readonly protocols?: string | string[],
-  ) {
-    FakeWebSocket.instances.push(this);
-    queueMicrotask(() => {
-      if (FakeWebSocket.failOpenCount > 0) {
-        FakeWebSocket.failOpenCount -= 1;
-        this.close(1006, "temporary failure");
-        return;
-      }
-      this.emit("open", new Event("open"));
-    });
-  }
-
-  private readonly listeners = new Map<string, Set<EventListener>>();
-
-  public addEventListener(type: string, listener: EventListener): void {
-    const listeners = this.listeners.get(type) ?? new Set<EventListener>();
-    listeners.add(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  public removeEventListener(type: string, listener: EventListener): void {
-    this.listeners.get(type)?.delete(listener);
-  }
-
-  public send(data: string): void {
-    if (this.readyState !== 1) {
-      throw new Error("socket is not open");
-    }
-    this.sent.push(data);
-  }
-
-  public close(code?: number, reason?: string): void {
-    if (this.readyState === 3) {
-      return;
-    }
-
-    this.readyState = 3;
-    this.emit(
-      "close",
-      new CloseEvent("close", {
-        code: code ?? 1000,
-        reason: reason ?? "",
-      }),
-    );
-  }
-
-  public receive(value: unknown): void {
-    this.emit(
-      "message",
-      new MessageEvent("message", { data: JSON.stringify(value) }),
-    );
-  }
-
-  private emit(type: string, event: Event): void {
-    for (const listener of this.listeners.get(type) ?? []) {
-      listener(event);
-    }
-
-    if (type === "open") {
-      this.readyState = 1;
-    }
-  }
-}
-
-const webSocket = FakeWebSocket as unknown as WebSocketConstructor;
+import { FakeWebSocket, webSocket } from "./fixtures/fake-websocket.js";
 
 function createSnapshot(revision: number): RoomSnapshot {
   return {
@@ -168,8 +93,7 @@ function snapshotEvent(
 
 describe("Room の状態購読と自動再接続", () => {
   beforeEach(() => {
-    FakeWebSocket.instances = [];
-    FakeWebSocket.failOpenCount = 0;
+    FakeWebSocket.reset();
     vi.useFakeTimers();
   });
 

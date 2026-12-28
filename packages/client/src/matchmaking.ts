@@ -5,6 +5,7 @@ import {
   deepFreeze,
   requestSignalOptions,
   createRequestId,
+  type JoinTransport,
 } from "./internal.js";
 import {
   isFiniteNonNegativeNumber,
@@ -17,8 +18,7 @@ import { throwIfAborted } from "./connection/timeout.js";
 import {
   EventReconnect,
   normalizeClientError,
-  isCancelledError,
-  isRetryableReconnectError,
+  normalizeRoomReconnectOptions,
 } from "./connection/reconnect.js";
 import { FlareLobbyError, getMatchmakingSearchWidth } from "@flarelobby/core";
 import type {
@@ -205,14 +205,11 @@ export interface MatchmakingClientApi<
   dispose(): void;
 }
 
-interface MatchmakingTransport<
-  TApp extends AnyFlareLobbyApp,
-> extends CustomRoomTransport<TApp> {
-  readonly requestIdFactory: () => RequestId;
-}
+interface MatchmakingTransport<TApp extends AnyFlareLobbyApp>
+  extends CustomRoomTransport<TApp>, JoinTransport {}
 
 export async function requestTicketCancellation<TApp extends AnyFlareLobbyApp>(
-  transport: MatchmakingTransport<TApp>,
+  transport: Pick<MatchmakingTransport<TApp>, "request" | "requestIdFactory">,
   poolId: string,
   ticketId: string,
   options: MatchmakingTicketCancelOptions,
@@ -324,7 +321,7 @@ export function createMatchmakingApi<
           parsed.ticket,
           poolId,
           parsed.connection,
-          undefined,
+          normalizeRoomReconnectOptions(transport.reconnectOptions),
         );
         if (!registerTicket(ticket)) throw new FlareLobbyError("CANCELLED");
         try {
@@ -345,13 +342,11 @@ export function createMatchmakingApi<
         /* v8 ignore stop */
       }
 
-      return ticket.waitForMatch(
-        options.signal === undefined
-          ? {}
-          : {
-              signal: options.signal,
-            },
-      );
+      try {
+        return await ticket.waitForMatch(requestSignalOptions(options.signal));
+      } finally {
+        ticket.dispose();
+      }
     },
     getRating: (pool, options = {}) => {
       if (disposed) {
@@ -405,32 +400,15 @@ async function joinMatchmaking<TApp extends AnyFlareLobbyApp>(
     partyId: options.partyId,
   });
 
-  let response: unknown;
-  try {
-    response = await transport.request<unknown>(path, {
-      method: "POST",
-      body,
-      requestId,
-      ...requestSignalOptions(options.signal),
-    });
-  } catch (error) {
-    if (!isCancelledError(error) || options.signal?.aborted !== true) {
-      throw normalizeClientError(error);
-    }
-
-    // HTTP request が送信後に中止された場合でも、同じ requestId で結果を
-    // 再取得してからサーバー側キャンセルへ進めます。これにより AbortSignal
-    // がローカルだけでなく、既に作成されたチケットへ反映されます。
-    try {
-      response = await transport.request<unknown>(path, {
-        method: "POST",
-        body,
-        requestId,
-      });
-    } catch {
-      throw new FlareLobbyError("CANCELLED");
-    }
-  }
+  const reconnect = normalizeRoomReconnectOptions(
+    options.reconnect ?? transport.reconnectOptions,
+  );
+  const response = await transport.postJoin(
+    path,
+    body,
+    requestId,
+    options.signal,
+  );
 
   const parsed = parseTicketEnvelope<TApp>(response);
   const ticket = new MatchmakingTicketImpl(
@@ -438,7 +416,7 @@ async function joinMatchmaking<TApp extends AnyFlareLobbyApp>(
     parsed.ticket,
     poolId,
     parsed.connection,
-    options.reconnect,
+    reconnect,
   );
 
   try {
@@ -498,7 +476,8 @@ class MatchmakingTicketImpl<
   private readonly poolId: string;
   private readonly transport: MatchmakingTransport<TApp>;
   private readonly reconnect: EventReconnect;
-  private readonly roomReconnectOptions: RoomReconnectOptions | undefined;
+  private readonly roomReconnectOptions: Required<RoomReconnectOptions>;
+  private connectionFailure?: FlareLobbyError;
   private readonly progressListeners = new Set<
     MatchmakingProgressListener<TApp>
   >();
@@ -526,7 +505,7 @@ class MatchmakingTicketImpl<
     snapshot: MatchmakingTicketSnapshot<TApp>,
     poolId: string,
     connection: MatchRoomConnection<TApp> | undefined,
-    reconnectOptions: RoomReconnectOptions | undefined,
+    reconnectOptions: Required<RoomReconnectOptions>,
   ) {
     this.transport = transport;
     this.snapshotState = snapshot;
@@ -537,6 +516,10 @@ class MatchmakingTicketImpl<
       stopped: () => this.stopped || isTerminalStatus(this.status),
       connect: () => this.connect(),
       status: (status) => this.setConnectionStatus(status),
+      failed: (error) => {
+        this.connectionFailure = error;
+        this.rejectWaiters(error);
+      },
     });
     this.queuedAtMs = getQueuedAtMs(snapshot);
     this.searchWidthState = getCurrentSearchWidth(snapshot, this.queuedAtMs);
@@ -672,7 +655,7 @@ class MatchmakingTicketImpl<
       return this.cancelPromise;
     }
 
-    this.cancelPromise = requestTicketCancellation(
+    this.cancelPromise = requestTicketCancellation<TApp>(
       this.transport,
       this.poolId,
       this.id,
@@ -701,12 +684,18 @@ class MatchmakingTicketImpl<
     }
 
     if (options.signal?.aborted === true) {
-      return this.cancelForAbort(options.signal);
+      return this.cancelIfNoWaiters()
+        .catch(() => undefined)
+        .then(() => {
+          throw new FlareLobbyError("CANCELLED");
+        });
     }
 
     if (this.status === "cancelled" || this.status === "expired") {
       return Promise.reject(new FlareLobbyError("CONFLICT"));
     }
+    if (this.connectionFailure && this.status !== "matched")
+      return Promise.reject(this.connectionFailure);
 
     return new Promise<PlayerRoom<TApp>>((resolve, reject) => {
       const waiter: TicketWaiter<TApp> = {
@@ -1014,22 +1003,8 @@ class MatchmakingTicketImpl<
     return parsed.connection;
   }
 
-  private cancelForAbort(signal: AbortSignal): Promise<PlayerRoom<TApp>> {
-    return this.cancelIfNoWaiters(true)
-      .then(() => {
-        throw new FlareLobbyError("CANCELLED");
-      })
-      .catch((error) => {
-        if (signal.aborted) {
-          throw new FlareLobbyError("CANCELLED");
-        }
-        /* v8 ignore next -- 中止起点の取り消しでは信号が中止済みのため、元の失敗伝搬は起きない防御です。 */
-        throw error;
-      });
-  }
-
-  private async cancelIfNoWaiters(force = false): Promise<void> {
-    if (!force && this.waiters.size > 0) {
+  private async cancelIfNoWaiters(): Promise<void> {
+    if (this.waiters.size > 0) {
       return;
     }
 
@@ -1077,11 +1052,7 @@ class MatchmakingTicketImpl<
     }
 
     this.setConnectionStatus("disconnected");
-    if (!isRetryableReconnectError(error.code)) {
-      return;
-    }
-
-    this.reconnect.schedule();
+    this.reconnect.schedule(error);
   }
 
   private requestResync(): void {
