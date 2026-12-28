@@ -11,6 +11,7 @@ import type {
   ServerEventEnvelope,
 } from "@flarelobby/core";
 import { createCustomRoomApi } from "./custom-room.js";
+import { isCancelledError } from "./connection/reconnect.js";
 import type {
   CustomRoomClientApi,
   CustomRoomCreationOptions,
@@ -288,39 +289,23 @@ class FlareLobbyClientImpl<
       options.connectionTimeoutMs,
     );
     this.commandTimeoutMs = normalizeTimeoutDefault(options.commandTimeoutMs);
-    this.customRoomApi = createCustomRoomApi<TApp>({
+    const transport = {
       request: this.request.bind(this),
-      connect: this.connect.bind(this),
-      connectWithToken: (path, options, token) =>
-        this.connectWithToken(path, options, token),
-      ...(options.reconnect === undefined
-        ? {}
-        : { reconnectOptions: options.reconnect }),
-    });
-    this.matchmakingApi = createMatchmakingApi<TApp>({
-      request: this.request.bind(this),
-      connect: this.connect.bind(this),
-      connectWithToken: (path, connectionOptions, token) =>
-        this.connectWithToken(path, connectionOptions, token),
+      postJoin: this.postJoin.bind(this),
       requestIdFactory: this.requestIdFactory,
+      disposeSignal: this.disposeController.signal,
+      connect: this.connect.bind(this),
+      connectWithToken: this.connectWithToken.bind(this),
       ...(options.reconnect === undefined
         ? {}
         : { reconnectOptions: options.reconnect }),
-    });
+    };
+    this.customRoomApi = createCustomRoomApi<TApp>(transport);
+    this.matchmakingApi = createMatchmakingApi<TApp>(transport);
     this.partyApi = createPartyApi<TApp>({
-      request: this.request.bind(this),
-      connect: this.connect.bind(this),
-      /* v8 ignore next -- パーティー通信はイベント接続のみを使うため、トークン付き接続の適合は呼ばれない予備です。 */
-      connectWithToken: (path, connectionOptions, token) =>
-        this.connectWithToken(path, connectionOptions, token),
-      requestIdFactory: this.requestIdFactory,
-      connectEvents: (path, connectionOptions) =>
-        this.connectEventStream(path, connectionOptions),
-      startQueue: (pool, queueOptions) =>
-        this.matchmakingApi.joinMatchmaking(pool, queueOptions),
-      ...(options.reconnect === undefined
-        ? {}
-        : { reconnectOptions: options.reconnect }),
+      ...transport,
+      connectEvents: this.connectEventStream.bind(this),
+      startQueue: this.matchmakingApi.joinMatchmaking,
     });
   }
 
@@ -328,9 +313,36 @@ class FlareLobbyClientImpl<
     return this.disposedState;
   }
 
+  private async postJoin(
+    path: string,
+    body: JsonValue,
+    requestId: RequestId,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const options = { method: "POST", body, requestId };
+    let dispatched = false;
+    try {
+      return await this.request(
+        path,
+        signal ? { ...options, signal } : options,
+        () => {
+          dispatched = true;
+        },
+      );
+    } catch (error) {
+      // 送信後の中止だけ同じ要求を再取得する。認証待ちの中止で新規参加させない。
+      if (!dispatched || !signal?.aborted || !isCancelledError(error))
+        throw error;
+      return this.request(path, options).catch(() => {
+        throw error;
+      });
+    }
+  }
+
   public async request<TResponse = JsonValue>(
     path: string | URL,
     options: ClientRequestOptions = {},
+    onDispatch?: () => void,
   ): Promise<TResponse> {
     this.assertActive();
     throwIfAborted(options.signal);
@@ -375,6 +387,7 @@ class FlareLobbyClientImpl<
       body,
       fetchImplementation,
       timeoutMs,
+      onDispatch,
     );
   }
 
@@ -386,6 +399,7 @@ class FlareLobbyClientImpl<
     body: string | undefined,
     fetchImplementation: FetchImplementation,
     timeoutMs: number | undefined,
+    onDispatch?: () => void,
   ): Promise<TResponse> {
     const userSignal = options.signal;
     const disposeSignal = this.disposeController.signal;
@@ -452,6 +466,7 @@ class FlareLobbyClientImpl<
 
           let response: Response;
           try {
+            onDispatch?.();
             response = await fetchImplementation(url, {
               method: options.method ?? "GET",
               headers,

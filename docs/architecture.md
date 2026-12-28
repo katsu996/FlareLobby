@@ -41,7 +41,7 @@ Room を初期化する場合も、Pool の整合性境界で成立意図を先�
 ライフサイクルの入口です。以下の分割先は同じインスタンス内で動作し、新しい
 Binding やストレージは必要ありません。
 
-- `room/`：`RoomPersistence` が SQLite の移行・復元・処理済みコマンドを扱います。
+- `room/`：`RoomSchema` が SQLite の移行と削除、`RoomPersistence` が状態の保存・復元と処理済みコマンドを扱います。
   `RoomOperations` が認可後の操作、`RoomStateMachine` が状態遷移、
   `RoomIndexSync` が D1 への投影、`RoomWebSocketHandler` が接続とコマンドの振り分けを担当します。
 - `match-pool/`：`TicketQueue` が作成・取消・期限切れ、`MatchSearch` が候補の検索・予約と

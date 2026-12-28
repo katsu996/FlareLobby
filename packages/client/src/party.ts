@@ -1,17 +1,22 @@
 import {
+  parsePartyEnvelope,
+  parseInviteEnvelope,
+  parsePartyEvent,
+} from "./party-response.js";
+import {
   compactJsonObject,
   isRecord,
   isNonEmptyString,
   deepFreeze,
   requestSignalOptions,
   createRequestId,
+  type JoinTransport,
 } from "./internal.js";
 import { throwIfAborted } from "./connection/timeout.js";
 import {
   EventReconnect,
   normalizeClientError,
-  isCancelledError,
-  isRetryableReconnectError,
+  normalizeRoomReconnectOptions,
 } from "./connection/reconnect.js";
 import { FlareLobbyError } from "@flarelobby/core";
 import type {
@@ -201,10 +206,10 @@ interface QueueStarter<TApp extends AnyFlareLobbyApp> {
   ): Promise<MatchmakingTicket<TApp>>;
 }
 
-interface PartyTransport<
-  TApp extends AnyFlareLobbyApp,
-> extends CustomRoomTransport<TApp> {
-  requestIdFactory(): RequestId;
+interface PartyTransport<TApp extends AnyFlareLobbyApp>
+  extends
+    Pick<CustomRoomTransport<TApp>, "request" | "reconnectOptions">,
+    JoinTransport {
   connectEvents(
     path: string,
     options?: { readonly signal?: AbortSignal },
@@ -254,6 +259,9 @@ export function createPartyApi<TApp extends AnyFlareLobbyApp = FlareLobbyApp>(
   return {
     createParty: async (options = {}) => {
       throwIfAborted(options.signal);
+      const reconnect = normalizeRoomReconnectOptions(
+        options.reconnect ?? transport.reconnectOptions,
+      );
       const requestId =
         options.requestId ?? createRequestId(transport.requestIdFactory);
       const raw = await transport.request<unknown>(DEFAULT_PARTY_PATH, {
@@ -270,11 +278,7 @@ export function createPartyApi<TApp extends AnyFlareLobbyApp = FlareLobbyApp>(
         throw new FlareLobbyError("CONNECTION_FAILED");
       }
 
-      const party = new PartyImpl<TApp>(
-        transport,
-        snapshot,
-        options.reconnect ?? transport.reconnectOptions,
-      );
+      const party = new PartyImpl<TApp>(transport, snapshot, reconnect);
       return await startHandle(party, options.signal);
     },
     getParty: async (partyId, options = {}) => {
@@ -293,7 +297,9 @@ export function createPartyApi<TApp extends AnyFlareLobbyApp = FlareLobbyApp>(
       const party = new PartyImpl<TApp>(
         transport,
         snapshot,
-        options.reconnect ?? transport.reconnectOptions,
+        normalizeRoomReconnectOptions(
+          options.reconnect ?? transport.reconnectOptions,
+        ),
       );
       return await startHandle(party, options.signal);
     },
@@ -304,44 +310,26 @@ export function createPartyApi<TApp extends AnyFlareLobbyApp = FlareLobbyApp>(
         throw new FlareLobbyError("INVALID_PAYLOAD");
       }
 
+      const reconnect = normalizeRoomReconnectOptions(
+        options.reconnect ?? transport.reconnectOptions,
+      );
       const requestId = createRequestId(transport.requestIdFactory);
       const path = `${createPartyPath(invite.partyId)}/members`;
       const body: JsonValue = { requestId, token: invite.token };
-      let raw: unknown;
-      try {
-        raw = await transport.request<unknown>(path, {
-          method: "POST",
-          body,
-          requestId,
-          ...requestSignalOptions(options.signal),
-        });
-      } catch (error) {
-        if (!isCancelledError(error) || options.signal?.aborted !== true) {
-          throw normalizeClientError(error);
-        }
-
-        // 送信後に中止された場合も、同じ requestId で結果を再取得します。
-        try {
-          raw = await transport.request<unknown>(path, {
-            method: "POST",
-            body,
-            requestId,
-          });
-        } catch {
-          throw new FlareLobbyError("CANCELLED");
-        }
-      }
+      const raw = await transport.postJoin(
+        path,
+        body,
+        requestId,
+        options.signal,
+      );
+      throwIfAborted(options.signal);
 
       const snapshot = parsePartyEnvelope(raw);
       if (snapshot === null) {
         throw new FlareLobbyError("CONNECTION_FAILED");
       }
 
-      const party = new PartyImpl<TApp>(
-        transport,
-        snapshot,
-        options.reconnect ?? transport.reconnectOptions,
-      );
+      const party = new PartyImpl<TApp>(transport, snapshot, reconnect);
       return await startHandle(party, options.signal);
     },
     dispose: () => {
@@ -373,7 +361,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
   public constructor(
     transport: PartyTransport<TApp>,
     snapshot: PartySnapshot,
-    reconnectOptions: RoomReconnectOptions | undefined,
+    reconnectOptions: Required<RoomReconnectOptions>,
   ) {
     this.transport = transport;
     this.snapshotState = snapshot;
@@ -592,7 +580,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
       throw new FlareLobbyError("CONFLICT");
     }
     return (
-      await requestTicketCancellation(
+      await requestTicketCancellation<TApp>(
         this.transport,
         queued.poolId,
         target.ticketId,
@@ -728,11 +716,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     }
 
     this.setConnectionStatus("disconnected");
-    if (!isRetryableReconnectError(error.code)) {
-      return;
-    }
-
-    this.reconnect.schedule();
+    this.reconnect.schedule(error);
   }
 
   private requestResync(): void {
@@ -773,163 +757,8 @@ function createPartyPath(partyId: string): string {
   return `${DEFAULT_PARTY_PATH}/${encodeURIComponent(partyId)}`;
 }
 
-function parsePartyEnvelope(value: unknown): PartySnapshot | null {
-  if (!isRecord(value)) {
-    throw new FlareLobbyError("INVALID_MESSAGE");
-  }
-
-  const payload = value["party"];
-  return payload === null ? null : parsePartySnapshot(payload);
-}
-
-function parsePartySnapshot(value: unknown): PartySnapshot {
-  if (
-    !isRecord(value) ||
-    !isNonEmptyString(value["partyId"]) ||
-    !isFiniteNonNegativeNumber(value["revision"]) ||
-    !isFiniteNonNegativeNumber(value["maxPartySize"]) ||
-    !Array.isArray(value["members"]) ||
-    !Array.isArray(value["invites"]) ||
-    !isTimestamp(value["createdAt"]) ||
-    !isTimestamp(value["updatedAt"])
-  ) {
-    throw new FlareLobbyError("INVALID_MESSAGE");
-  }
-
-  const queuedTicketValue = value["queuedTicket"];
-  let queuedTicket: PartySnapshot["queuedTicket"] = null;
-  if (queuedTicketValue !== null) {
-    if (
-      !isRecord(queuedTicketValue) ||
-      !isNonEmptyString(queuedTicketValue["ticketId"]) ||
-      !isNonEmptyString(queuedTicketValue["poolKey"])
-    ) {
-      throw new FlareLobbyError("INVALID_MESSAGE");
-    }
-
-    queuedTicket = deepFreeze({
-      ticketId: queuedTicketValue["ticketId"],
-      poolKey: queuedTicketValue["poolKey"],
-      ...(isNonEmptyString(queuedTicketValue["poolId"])
-        ? { poolId: queuedTicketValue["poolId"] }
-        : {}),
-    });
-  }
-
-  return deepFreeze({
-    partyId: value["partyId"],
-    revision: value["revision"],
-    maxPartySize: value["maxPartySize"],
-    members: deepFreeze(value["members"].map(parsePartyMember)),
-    invites: deepFreeze(value["invites"].map(parsePartyInvite)),
-    queuedTicket,
-    createdAt: value["createdAt"],
-    updatedAt: value["updatedAt"],
-  });
-}
-
-function parsePartyMember(value: unknown): PartyMemberSnapshot {
-  if (
-    !isRecord(value) ||
-    !isNonEmptyString(value["playerId"]) ||
-    (value["role"] !== "leader" && value["role"] !== "member") ||
-    !isTimestamp(value["joinedAt"])
-  ) {
-    throw new FlareLobbyError("INVALID_MESSAGE");
-  }
-
-  return deepFreeze({
-    playerId: value["playerId"],
-    role: value["role"],
-    joinedAt: value["joinedAt"],
-  });
-}
-
-function parsePartyInvite(value: unknown): PartyInvite {
-  if (
-    !isRecord(value) ||
-    !isNonEmptyString(value["playerId"]) ||
-    !isNonEmptyString(value["token"]) ||
-    !isTimestamp(value["expiresAt"]) ||
-    !isTimestamp(value["createdAt"])
-  ) {
-    throw new FlareLobbyError("INVALID_MESSAGE");
-  }
-
-  return deepFreeze({
-    playerId: value["playerId"],
-    token: value["token"],
-    expiresAt: value["expiresAt"],
-    createdAt: value["createdAt"],
-  });
-}
-
-function parseInviteEnvelope(value: unknown): PartyInvite {
-  if (!isRecord(value)) {
-    throw new FlareLobbyError("INVALID_MESSAGE");
-  }
-
-  return parsePartyInvite(value["invite"]);
-}
-
-function parsePartyEvent(value: JsonValue): PartyEvent | null {
-  if (
-    !isRecord(value) ||
-    !isFiniteNonNegativeNumber(value["sequence"]) ||
-    !isFiniteNonNegativeNumber(value["partyRevision"]) ||
-    !isPartyEventType(value["type"]) ||
-    !isTimestamp(value["occurredAt"])
-  ) {
-    return null;
-  }
-
-  try {
-    const snapshot = parsePartySnapshot(value["snapshot"]);
-    if (snapshot.revision !== value["partyRevision"]) {
-      return null;
-    }
-
-    return deepFreeze({
-      sequence: value["sequence"],
-      partyRevision: value["partyRevision"],
-      type: value["type"],
-      snapshot,
-      occurredAt: value["occurredAt"],
-    });
-  } catch {
-    return null;
-  }
-}
-
-const PARTY_EVENT_TYPES: readonly PartyEventType[] = [
-  "created",
-  "member_joined",
-  "member_left",
-  "leader_transferred",
-  "invite_created",
-  "invite_expired",
-  "queue_started",
-  "queue_ended",
-  "dissolved",
-];
-
-function isPartyEventType(value: unknown): value is PartyEventType {
-  return (
-    typeof value === "string" &&
-    PARTY_EVENT_TYPES.some((type) => type === value)
-  );
-}
-
 function assertPartyId(partyId: string): void {
   if (!isNonEmptyString(partyId)) {
     throw new FlareLobbyError("INVALID_PAYLOAD");
   }
-}
-
-function isFiniteNonNegativeNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
-
-function isTimestamp(value: unknown): value is Timestamp {
-  return isNonEmptyString(value) && !Number.isNaN(Date.parse(value));
 }

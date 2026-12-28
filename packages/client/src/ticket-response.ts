@@ -4,12 +4,8 @@ import {
   type MatchmakingTicketStatus,
   type Timestamp,
 } from "@flarelobby/core";
-import {
-  deepFreeze,
-  isNonEmptyString,
-  isRecord,
-  isRoomSnapshot,
-} from "./internal.js";
+import { deepFreeze, isNonEmptyString, isRecord } from "./internal.js";
+import { isRoomSnapshot } from "./room-response.js";
 import type { MatchmakingTicketSnapshot } from "./matchmaking.js";
 import type { RoomConnectionResult } from "./custom-room.js";
 
@@ -174,7 +170,8 @@ function parseRoomConnection<TApp extends AnyFlareLobbyApp>(
     !isNonEmptyString(value["participantId"]) ||
     !isNonEmptyString(value["joinToken"]) ||
     !isNonEmptyString(value["websocketUrl"]) ||
-    !isRoomSnapshot<TApp>(value["snapshot"])
+    !isRoomSnapshot<TApp>(value["snapshot"], value["roomId"]) ||
+    value["snapshot"].room.kind !== "match"
   ) {
     return undefined;
   }

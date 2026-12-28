@@ -388,6 +388,42 @@ describe("Match Pool Durable Object", () => {
     });
   });
 
+  it("期限切れを Alarm ごとに64件ずつ処理し、イベント時点の残数を保存する", async () => {
+    const { stub, pool } = await createInitializedPool();
+    await runInDurableObject(stub, async (instance, state) => {
+      const now = new Date().toISOString();
+      for (let i = 0; i < 65; i++) {
+        state.storage.sql.exec(
+          `INSERT INTO flarelobby_matchmaking_tickets
+          (ticket_id,pool_id,player_id,rating_value,created_at,queued_at,region,input_method,search_attributes_json,status,expires_at_ms)
+          VALUES (?,?,?,1500,?,?,?,'keyboard_mouse','{}','waiting',0)`,
+          `ticket-${i}`,
+          pool.id,
+          `player-${i}`,
+          now,
+          now,
+          pool.region,
+        );
+      }
+      await instance.alarm();
+      expect((await instance.getSnapshot())?.waitingCount).toBe(1);
+      expect(await instance.getNextAlarm()).not.toBeNull();
+      await instance.alarm();
+      const rows = state.storage.sql
+        .exec(
+          "SELECT waiting_count, active_count FROM flarelobby_matchmaking_events WHERE type='expired' ORDER BY event_id",
+        )
+        .toArray();
+      expect(rows).toEqual(
+        Array.from({ length: 65 }, (_, i) => ({
+          waiting_count: 64 - i,
+          active_count: 64 - i,
+        })),
+      );
+      expect(await instance.getNextAlarm()).toBeNull();
+    });
+  });
+
   it("期限到達時に待機中チケットを expired へ遷移し、Alarm 再試行で重複しない", async () => {
     const { stub } = await createInitializedPool();
     const principal = await createGatewayPrincipal(
@@ -675,6 +711,23 @@ describe("Match Pool Durable Object", () => {
       await instance.alarm();
       expect((await instance.getSnapshot())?.waitingCount).toBe(0);
       expect(await instance.getNextAlarm()).toBeNull();
+    });
+  });
+
+  it("旧版の探索上限1は保存値を変更せず2として読み込む", async () => {
+    const { stub } = await createInitializedPool();
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE flarelobby_matchmaking_pools SET search_policy_json=json_set(search_policy_json,'$.maxTicketsPerSearch',1)",
+      );
+      expect((await instance.getSearchPolicy())?.maxTicketsPerSearch).toBe(2);
+      expect(
+        state.storage.sql
+          .exec(
+            "SELECT json_extract(search_policy_json,'$.maxTicketsPerSearch') AS n FROM flarelobby_matchmaking_pools",
+          )
+          .one()["n"],
+      ).toBe(1);
     });
   });
 

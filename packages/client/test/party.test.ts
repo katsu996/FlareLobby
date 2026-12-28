@@ -3,81 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createFlareLobbyClient,
   type FetchImplementation,
-  type WebSocketConstructor,
 } from "../src/index.js";
 import type {
   MatchmakingPool,
   MatchmakingTicket as CoreMatchmakingTicket,
 } from "@flarelobby/core";
 
-class FakeWebSocket {
-  public static instances: FakeWebSocket[] = [];
-  public static autoOpen = true;
-
-  public readonly url: string;
-  public readonly protocols: string | string[] | undefined;
-  public readonly sent: string[] = [];
-  public readyState = 0;
-
-  private readonly listeners = new Map<string, Set<EventListener>>();
-
-  public constructor(url: string, protocols?: string | string[]) {
-    this.url = url;
-    this.protocols = protocols;
-    FakeWebSocket.instances.push(this);
-
-    if (FakeWebSocket.autoOpen) {
-      queueMicrotask(() => this.open());
-    }
-  }
-
-  public addEventListener(type: string, listener: EventListener): void {
-    const listeners = this.listeners.get(type) ?? new Set<EventListener>();
-    listeners.add(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  public removeEventListener(type: string, listener: EventListener): void {
-    this.listeners.get(type)?.delete(listener);
-  }
-
-  public send(data: string): void {
-    if (this.readyState !== 1) {
-      throw new Error("socket is not open");
-    }
-    this.sent.push(data);
-  }
-
-  public close(code = 1000, reason = ""): void {
-    if (this.readyState === 3) {
-      return;
-    }
-    this.readyState = 3;
-    this.emit("close", new CloseEvent("close", { code, reason }));
-  }
-
-  public open(): void {
-    this.readyState = 1;
-    this.emit("open", new Event("open"));
-  }
-
-  public drop(code = 1006): void {
-    this.readyState = 3;
-    this.emit("close", new CloseEvent("close", { code }));
-  }
-
-  public receive(data: string): void {
-    this.emit("message", new MessageEvent("message", { data }));
-  }
-
-  private emit(type: string, event: Event): void {
-    for (const listener of this.listeners.get(type) ?? []) {
-      listener(event);
-    }
-  }
-}
-
-const webSocket = FakeWebSocket as unknown as WebSocketConstructor;
+import { FakeWebSocket, webSocket } from "./fixtures/fake-websocket.js";
 
 const pool: MatchmakingPool = {
   id: "ranked-2v2",
@@ -253,8 +185,7 @@ async function flushAsync(times = 3): Promise<void> {
 
 describe("@flarelobby/client party", () => {
   beforeEach(() => {
-    FakeWebSocket.instances = [];
-    FakeWebSocket.autoOpen = true;
+    FakeWebSocket.reset();
   });
 
   afterEach(() => {

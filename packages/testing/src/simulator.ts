@@ -361,7 +361,12 @@ export function simulateMatchmaking(
   const matches: WorkingMatch[] = [];
   let sequence = 0;
 
-  for (const timeMs of eventTimes) {
+  let continueSearchAt = Infinity;
+  let index = 0;
+  while (index < eventTimes.length) {
+    const scheduled = eventTimes[index]!;
+    const timeMs = Math.min(scheduled, continueSearchAt);
+    if (timeMs === scheduled) index++;
     clock.advanceTo(timeMs);
 
     for (const record of arrivals.get(timeMs) ?? []) {
@@ -468,6 +473,11 @@ export function simulateMatchmaking(
         candidateId: evaluation.candidate.id,
       });
     }
+    // Match Pool の Alarm と同じく、上限到達時だけ tick の間にも再探索する。
+    continueSearchAt =
+      selected.length === searchPolicy.maxMatchesPerSearch && waiting.size >= 2
+        ? timeMs + 1
+        : Infinity;
   }
 
   const ticketResults = records.map(toTicketResult);

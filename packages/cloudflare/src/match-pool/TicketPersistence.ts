@@ -370,9 +370,10 @@ export class TicketPersistence {
     return row === undefined ? null : this.toTicket(row);
   }
 
-  public toTicket(row: TicketRow): MatchmakingTicketRecord {
-    const pool = this.readPoolRow();
-
+  public toTicket(
+    row: TicketRow,
+    pool = this.readPoolRow(),
+  ): MatchmakingTicketRecord {
     if (pool === undefined || row.poolId !== pool.poolId) {
       throw new FlareLobbyError("CONNECTION_FAILED");
     }
@@ -486,28 +487,20 @@ export class TicketPersistence {
     };
   }
 
-  public incrementPoolRevision(): number {
-    this.ctx.storage.sql.exec(
-      `UPDATE flarelobby_matchmaking_pools
-       SET revision = revision + 1
-       WHERE singleton_id = 1`,
-    );
-    return this.readPoolRow()?.revision ?? 0;
-  }
-
   public appendTicketEvent(
     ticketId: string,
     type: MatchmakingTicketStatus,
     occurredAtMs: number,
+    progress = this.readProgress(),
   ): MatchmakingTicketEvent {
-    const ticket = this.readTicket(ticketId);
+    this.ctx.storage.sql.exec(
+      `UPDATE flarelobby_matchmaking_pools SET revision = revision + 1 WHERE singleton_id = 1`,
+    );
+    const row = this.readTicketRow(ticketId);
     const pool = this.readPoolRow();
-
-    if (ticket === null || pool === undefined) {
+    if (row === undefined || pool === undefined)
       throw new FlareLobbyError("CONNECTION_FAILED");
-    }
-
-    const progress = this.readProgress();
+    const ticket = this.toTicket(row, pool);
     const occurredAt = new Date(occurredAtMs).toISOString();
     const searchPolicy = parseSearchPolicy(pool.searchPolicyJson);
     const searchWidth = getTicketSearchWidth(

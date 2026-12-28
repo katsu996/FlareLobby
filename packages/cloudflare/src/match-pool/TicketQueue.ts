@@ -293,11 +293,12 @@ export class TicketQueue {
             "パーティーの構成員の一部が既にマッチング待機中のため、キュー投入できません。",
         });
       }
-      this.store.incrementPoolRevision();
+      const progress = this.store.readProgress();
       this.store.appendTicketEvent(
         ticketId,
         "creating",
         normalized.createdAtMs,
+        progress,
       );
 
       this.ctx.storage.sql.exec(
@@ -307,8 +308,13 @@ export class TicketQueue {
         createdAt,
         ticketId,
       );
-      this.store.incrementPoolRevision();
-      this.store.appendTicketEvent(ticketId, "waiting", normalized.createdAtMs);
+      progress.waitingCount++;
+      this.store.appendTicketEvent(
+        ticketId,
+        "waiting",
+        normalized.createdAtMs,
+        progress,
+      );
 
       // チケット追加時は待機中の全体から決定論的な候補を探索します。
       // この処理は await を挟まず SQLite 状態変更まで完了するため、候補の
@@ -389,18 +395,12 @@ export class TicketQueue {
         cancelledAt,
         normalized.ticketId,
       );
-      this.store.incrementPoolRevision();
-      this.store.appendTicketEvent(
+      ticket = this.store.appendTicketEvent(
         normalized.ticketId,
         "cancelled",
         cancelledAtMs,
-      );
+      ).ticket;
       cancelledNow = true;
-      ticket =
-        this.store.readTicket(normalized.ticketId) ??
-        (() => {
-          throw new FlareLobbyError("CONNECTION_FAILED");
-        })();
     } else {
       throw new FlareLobbyError("CONFLICT", {
         message: "候補確保後または成立後のチケットはキャンセルできません。",
@@ -492,13 +492,15 @@ export class TicketQueue {
 
   private async expireDueTicketsAt(
     normalizedNow: number,
+    limit = -1,
   ): Promise<MatchmakingTicketRecord[]> {
     const due = this.ctx.storage.sql
       .exec<TicketRow>(
         `${SELECT_TICKET}
          WHERE status IN ('creating', 'waiting') AND expires_at_ms <= ?
-         ORDER BY expires_at_ms ASC, ticket_id ASC`,
+         ORDER BY expires_at_ms ASC, ticket_id ASC LIMIT ?`,
         normalizedNow,
+        limit,
       )
       .toArray();
     return this.expireRows(due, normalizedNow);
@@ -508,23 +510,28 @@ export class TicketQueue {
     due: readonly TicketRow[],
     normalizedNow: number,
   ): Promise<MatchmakingTicketRecord[]> {
+    if (!due.length) return [];
     const expired: MatchmakingTicketRecord[] = [];
-
+    const progress = this.store.readProgress();
+    const expiredAt = new Date(normalizedNow).toISOString();
     for (const row of due) {
       this.ctx.storage.sql.exec(
         `UPDATE flarelobby_matchmaking_tickets
          SET status = 'expired', expired_at = ?
          WHERE ticket_id = ? AND status IN ('creating', 'waiting')`,
-        new Date(normalizedNow).toISOString(),
+        expiredAt,
         row.ticketId,
       );
-      this.store.incrementPoolRevision();
-      this.store.appendTicketEvent(row.ticketId, "expired", normalizedNow);
-      const ticket = this.store.readTicket(row.ticketId);
-
-      if (ticket !== null) {
-        expired.push(ticket);
-      }
+      progress.activeCount--;
+      if (row.status === "waiting") progress.waitingCount--;
+      expired.push(
+        this.store.appendTicketEvent(
+          row.ticketId,
+          "expired",
+          normalizedNow,
+          progress,
+        ).ticket,
+      );
     }
 
     await this.store.releaseTicketQueues(due);
@@ -541,9 +548,9 @@ export class TicketQueue {
       .toArray();
     for (const row of pending)
       await this.store.releaseParty(row.ticketId, row.partyId);
-    await this.expireDueTicketsAt(now);
+    // 未処理分は processPendingMatches の Alarm 再計算で次回に引き継ぐ。
+    await this.expireDueTicketsAt(now, 64);
     this.search.searchAndReserveCandidatesAt(now);
     await this.settlement.processPendingMatches({ now });
-    await this.search.synchronizeAlarm();
   }
 }

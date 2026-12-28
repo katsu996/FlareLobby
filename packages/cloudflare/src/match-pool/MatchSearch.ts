@@ -33,16 +33,19 @@ export class MatchSearch {
       { now: nowMs, policy },
     );
 
+    const progress =
+      reserve && candidates.length ? this.store.readProgress() : undefined;
     const selected = reserve
       ? candidates.filter(({ candidate }) =>
-          this.reserveCandidateRows(candidate, nowMs),
+          this.reserveCandidateRows(candidate, nowMs, progress),
         )
       : candidates;
     // 上限到達時だけ追加探索を予約。成立がなければ再予約せず、DO 再生成後も継続できる。
     if (reserve) {
       const next =
         selected.length === policy.maxMatchesPerSearch &&
-        this.store.readProgress().waitingCount >= 2
+        progress !== undefined &&
+        progress.waitingCount >= 2
           ? nowMs + 1
           : null;
       if (pool.continueSearchAt !== next) {
@@ -116,6 +119,7 @@ export class MatchSearch {
   public reserveCandidateRows(
     candidate: MatchCandidate,
     reservedAtMs: number,
+    progress = this.store.readProgress(),
   ): boolean {
     const firstId = candidate.ticketIds[0];
     const secondId = candidate.ticketIds[1];
@@ -148,8 +152,13 @@ export class MatchSearch {
         reservedAt,
         ticketId,
       );
-      this.store.incrementPoolRevision();
-      this.store.appendTicketEvent(ticketId, "reserved", reservedAtMs);
+      progress.waitingCount--;
+      this.store.appendTicketEvent(
+        ticketId,
+        "reserved",
+        reservedAtMs,
+        progress,
+      );
     }
 
     this.store.ensureMatchIntent(candidate, reservedAtMs);
@@ -202,7 +211,8 @@ export class MatchSearch {
       return;
     }
 
-    const next = Math.min(...nextValues);
+    // 期限 0 も処理対象だが、setAlarm は正の時刻だけを受け付ける。
+    const next = Math.max(1, Math.min(...nextValues));
 
     if (current === null || current !== next) {
       await this.ctx.storage.setAlarm(next);

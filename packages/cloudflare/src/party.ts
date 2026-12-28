@@ -125,6 +125,7 @@ export interface PartyOperationOptions {
 
 /** `transferLeadership()` の入力です。 */
 export interface PartyLeadershipTransferOptions extends PartyOperationOptions {
+  readonly requestId: string;
   readonly playerId: string;
 }
 

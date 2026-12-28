@@ -85,29 +85,19 @@ export interface RoomWebSocketDependencies {
     | "markWebSocketDisconnected"
   >;
   readonly ctx: DurableObjectState;
-  getWebSocketRoomId: typeof getWebSocketRoomId;
-  hasWebSocketProtocol: typeof hasWebSocketProtocol;
   readWebSocketJoinToken: typeof readWebSocketJoinToken;
   verifyWebSocketRoomToken: typeof verifyWebSocketRoomToken;
-  readLastRevision: typeof readLastRevision;
   expireDisconnectedParticipant(
     room: RoomRow | undefined,
     participantId: string,
     disconnectedAt: Timestamp,
   ): Promise<"removed" | "deferred" | "noop">;
   issueResumeToken: typeof issueResumeToken;
-  createWebSocketTags: typeof createWebSocketTags;
-  createRoomSnapshotEvent: typeof createRoomSnapshotEvent;
   sendProtocolMessage(webSocket: WebSocket, message: ProtocolMessage): boolean;
-  normalizeWebSocketError: typeof normalizeWebSocketError;
   readWebSocketAttachment: typeof readWebSocketAttachment;
   closeWebSocketSafely: typeof closeWebSocketSafely;
   validateWebSocketCommand: typeof validateWebSocketCommand;
   sendWebSocketFailure(webSocket: WebSocket, error: FlareLobbyError): void;
-  scopeWebSocketRequestId: typeof scopeWebSocketRequestId;
-  requireJsonObject: typeof requireJsonObject;
-  isNonEmptyString: typeof isNonEmptyString;
-  optionalString: typeof optionalString;
   dispatchGameMessage(
     attachment: RoomWebSocketAttachment,
     gatewayPrincipal: GatewayPrincipalEnvelope,
@@ -148,9 +138,9 @@ export class RoomWebSocketHandler {
         return new Response("Not Found", { status: 404 });
       }
 
-      const roomId = this.deps.getWebSocketRoomId(request);
+      const roomId = getWebSocketRoomId(request);
 
-      if (roomId === null || !this.deps.hasWebSocketProtocol(request)) {
+      if (roomId === null || !hasWebSocketProtocol(request)) {
         return createErrorResponse(new FlareLobbyError("INVALID_MESSAGE"));
       }
 
@@ -174,7 +164,7 @@ export class RoomWebSocketHandler {
         return createErrorResponse(new FlareLobbyError("UNAUTHENTICATED"));
       }
 
-      const lastRevision = this.deps.readLastRevision(request);
+      const lastRevision = readLastRevision(request);
 
       if (!lastRevision.ok) {
         return createErrorResponse(lastRevision.error);
@@ -314,7 +304,7 @@ export class RoomWebSocketHandler {
         );
         this.deps.ctx.acceptWebSocket(
           server,
-          this.deps.createWebSocketTags(connectionAttachment),
+          createWebSocketTags(connectionAttachment),
         );
         this.deps.persistence.cancelDisconnectOperation(
           participant.participantId,
@@ -327,7 +317,7 @@ export class RoomWebSocketHandler {
               snapshot.revision,
             )
           : null;
-        const snapshotEvent = this.deps.createRoomSnapshotEvent(snapshot, {
+        const snapshotEvent = createRoomSnapshotEvent(snapshot, {
           resumeToken,
           resumeTokenExpiresAt,
           participantId: participant.participantId,
@@ -372,7 +362,7 @@ export class RoomWebSocketHandler {
           }
         }
 
-        return createErrorResponse(this.deps.normalizeWebSocketError(error));
+        return createErrorResponse(normalizeWebSocketError(error));
       }
     });
   }
@@ -474,7 +464,7 @@ export class RoomWebSocketHandler {
     } catch (error) {
       this.deps.sendWebSocketFailure(
         webSocket,
-        this.deps.normalizeWebSocketError(error, command.value.requestId),
+        normalizeWebSocketError(error, command.value.requestId),
       );
     }
   }
@@ -521,7 +511,7 @@ export class RoomWebSocketHandler {
     gatewayPrincipal: GatewayPrincipalEnvelope,
     command: ClientCommandEnvelope,
   ): Promise<JsonValue> {
-    const requestId = this.deps.scopeWebSocketRequestId(
+    const requestId = scopeWebSocketRequestId(
       attachment.principal.id,
       command.requestId,
     );
@@ -560,7 +550,7 @@ export class RoomWebSocketHandler {
         return renewed.value;
       }
       case ROOM_SET_READY_COMMAND: {
-        const payload = this.deps.requireJsonObject(command.payload);
+        const payload = requireJsonObject(command.payload);
 
         if (typeof payload["ready"] !== "boolean") {
           throw new FlareLobbyError("INVALID_PAYLOAD");
@@ -572,10 +562,10 @@ export class RoomWebSocketHandler {
         })) as unknown as JsonValue;
       }
       case ROOM_SELECT_TEAM_COMMAND: {
-        const payload = this.deps.requireJsonObject(command.payload);
+        const payload = requireJsonObject(command.payload);
         const teamId = payload["teamId"];
 
-        if (teamId !== null && !this.deps.isNonEmptyString(teamId)) {
+        if (teamId !== null && !isNonEmptyString(teamId)) {
           throw new FlareLobbyError("INVALID_PAYLOAD");
         }
 
@@ -585,17 +575,17 @@ export class RoomWebSocketHandler {
         })) as unknown as JsonValue;
       }
       case ROOM_UPDATE_SETTINGS_COMMAND: {
-        const payload = this.deps.requireJsonObject(command.payload);
+        const payload = requireJsonObject(command.payload);
 
         return (await this.deps.operations.updateSettings({
           ...common,
-          settings: this.deps.requireJsonObject(payload["settings"]),
+          settings: requireJsonObject(payload["settings"]),
         })) as unknown as JsonValue;
       }
       case ROOM_TRANSFER_HOST_COMMAND: {
-        const payload = this.deps.requireJsonObject(command.payload);
+        const payload = requireJsonObject(command.payload);
 
-        if (!this.deps.isNonEmptyString(payload["targetParticipantId"])) {
+        if (!isNonEmptyString(payload["targetParticipantId"])) {
           throw new FlareLobbyError("INVALID_PAYLOAD");
         }
 
@@ -605,14 +595,12 @@ export class RoomWebSocketHandler {
         })) as unknown as JsonValue;
       }
       case ROOM_KICK_COMMAND: {
-        const payload = this.deps.requireJsonObject(command.payload);
-        const targetParticipantId = this.deps.optionalString(
+        const payload = requireJsonObject(command.payload);
+        const targetParticipantId = optionalString(
           payload["targetParticipantId"],
         );
-        const targetPlayerId = this.deps.optionalString(
-          payload["targetPlayerId"],
-        );
-        const reason = this.deps.optionalString(payload["reason"]);
+        const targetPlayerId = optionalString(payload["targetPlayerId"]);
+        const reason = optionalString(payload["reason"]);
 
         return (await this.deps.operations.kick({
           ...common,
@@ -622,10 +610,10 @@ export class RoomWebSocketHandler {
         })) as unknown as JsonValue;
       }
       case ROOM_START_MATCH_COMMAND: {
-        const payload = this.deps.requireJsonObject(command.payload);
+        const payload = requireJsonObject(command.payload);
         const at = payload["at"];
 
-        if (at !== undefined && !this.deps.isNonEmptyString(at)) {
+        if (at !== undefined && !isNonEmptyString(at)) {
           throw new FlareLobbyError("INVALID_PAYLOAD");
         }
 
@@ -635,10 +623,10 @@ export class RoomWebSocketHandler {
         })) as unknown as JsonValue;
       }
       case ROOM_CLOSE_COMMAND: {
-        const payload = this.deps.requireJsonObject(command.payload);
+        const payload = requireJsonObject(command.payload);
         const at = payload["at"];
 
-        if (at !== undefined && !this.deps.isNonEmptyString(at)) {
+        if (at !== undefined && !isNonEmptyString(at)) {
           throw new FlareLobbyError("INVALID_PAYLOAD");
         }
 

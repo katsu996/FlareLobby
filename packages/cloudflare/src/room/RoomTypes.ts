@@ -245,6 +245,14 @@ export interface RoomProcessedCommandOptions {
   readonly createdAt?: number;
 }
 
+/** Gateway で発行し、初期 Snapshot と同時に記録する作成情報です。 */
+export interface RoomCreationRequest {
+  readonly requestId: string;
+  readonly payload: JsonValue;
+  readonly joinToken: string;
+  readonly websocketUrl: string;
+}
+
 /** 永続化された処理済みコマンドです。 */
 export interface RoomProcessedCommand {
   readonly requestId: string;

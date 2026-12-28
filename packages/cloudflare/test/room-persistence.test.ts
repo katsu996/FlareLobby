@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { migrateRoomSchema } from "../src/room/RoomSchema.js";
 import type { ParticipantRow, RoomRow } from "../src/room.js";
 import {
   RoomPersistence,
-  migrateRoomSchema,
   type RoomPersistenceDependencies,
 } from "../src/room/RoomPersistence.js";
 

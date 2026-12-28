@@ -100,18 +100,15 @@ export function reconnectDelay(
 export class EventReconnect {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private attempt = 0;
-  private readonly options: Required<RoomReconnectOptions>;
-
   constructor(
-    options: RoomReconnectOptions | undefined,
+    private readonly options: Required<RoomReconnectOptions>,
     private readonly target: {
       stopped(): boolean;
       connect(): Promise<void>;
       status(value: "disconnected" | "reconnecting"): void;
+      failed?(error: FlareLobbyError): void;
     },
-  ) {
-    this.options = normalizeRoomReconnectOptions(options);
-  }
+  ) {}
 
   reset(): void {
     this.attempt = 0;
@@ -124,9 +121,16 @@ export class EventReconnect {
     }
   }
 
-  schedule(): void {
-    if (this.timer !== undefined || this.attempt >= this.options.maxAttempts)
+  schedule(error: FlareLobbyError): void {
+    if (this.target.stopped() || this.timer !== undefined) return;
+    if (
+      !isRetryableReconnectError(error.code) ||
+      this.attempt >= this.options.maxAttempts
+    ) {
+      this.target.status("disconnected");
+      this.target.failed?.(error);
       return;
+    }
     this.target.status("reconnecting");
     if (this.target.stopped()) return;
     this.timer = setTimeout(
@@ -145,15 +149,7 @@ export class EventReconnect {
       await this.target.connect();
       this.reset();
     } catch (error) {
-      if (
-        !this.target.stopped() &&
-        isRetryableReconnectError(normalizeClientError(error).code) &&
-        this.attempt < this.options.maxAttempts
-      ) {
-        this.schedule();
-      } else {
-        this.target.status("disconnected");
-      }
+      this.schedule(normalizeClientError(error));
     }
   }
 }

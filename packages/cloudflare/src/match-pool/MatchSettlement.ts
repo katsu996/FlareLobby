@@ -148,8 +148,8 @@ export class MatchSettlement {
     verifyRoom: boolean,
     observability?: FlareLobbyObservabilityContext,
   ): Promise<readonly [MatchmakingTicketRecord, MatchmakingTicketRecord]> {
-    const firstId = result.candidate.ticketIds[0];
-    const secondId = result.candidate.ticketIds[1];
+    const [firstId, secondId] = result.candidate.ticketIds;
+    const resultJson = JSON.stringify(result);
     const readRows = (): readonly [TicketRow, TicketRow] => {
       const first = this.store.readTicketRow(firstId);
       const second = this.store.readTicketRow(secondId);
@@ -160,74 +160,43 @@ export class MatchSettlement {
         });
       }
 
-      return [first, second];
-    };
-
-    let [first, second] = readRows();
-
-    if (first.status === "matched" && second.status === "matched") {
-      if (
-        first.matchResultJson === JSON.stringify(result) &&
-        second.matchResultJson === JSON.stringify(result)
-      ) {
-        this.completeMatchIntent(result);
-        return [this.store.toTicket(first), this.store.toTicket(second)];
-      }
-
-      throw new FlareLobbyError("CONFLICT", {
-        message: "成立済みチケットへ異なる結果を適用できません。",
-      });
-    }
-
-    if (
-      first.status !== "reserved" ||
-      second.status !== "reserved" ||
-      first.reservedCandidateJson === null ||
-      second.reservedCandidateJson === null ||
-      parseCandidate(first.reservedCandidateJson).id !== result.candidate.id ||
-      parseCandidate(second.reservedCandidateJson).id !== result.candidate.id
-    ) {
-      throw new FlareLobbyError("CONFLICT", {
-        message: "予約済みではない候補を成立させることはできません。",
-      });
-    }
-
-    if (verifyRoom) {
-      await this.verifyMatchRoomInitialized(result, pool);
-      [first, second] = readRows();
-
       if (first.status === "matched" && second.status === "matched") {
         if (
-          first.matchResultJson === JSON.stringify(result) &&
-          second.matchResultJson === JSON.stringify(result)
+          first.matchResultJson !== resultJson ||
+          second.matchResultJson !== resultJson
         ) {
-          this.completeMatchIntent(result);
-          return [this.store.toTicket(first), this.store.toTicket(second)];
+          throw new FlareLobbyError("CONFLICT", {
+            message: "成立済みチケットへ異なる結果を適用できません。",
+          });
         }
-
-        throw new FlareLobbyError("CONFLICT", {
-          message: "成立済みチケットへ異なる結果を適用できません。",
-        });
-      }
-
-      if (
-        first.status !== "reserved" ||
-        second.status !== "reserved" ||
-        first.reservedCandidateJson === null ||
-        second.reservedCandidateJson === null ||
-        parseCandidate(first.reservedCandidateJson).id !==
-          result.candidate.id ||
-        parseCandidate(second.reservedCandidateJson).id !== result.candidate.id
+      } else if (
+        [first, second].some(
+          (row) =>
+            row.status !== "reserved" ||
+            row.reservedCandidateJson === null ||
+            parseCandidate(row.reservedCandidateJson).id !==
+              result.candidate.id,
+        )
       ) {
         throw new FlareLobbyError("CONFLICT", {
           message: "予約済みではない候補を成立させることはできません。",
         });
       }
+      return [first, second];
+    };
+    let [first, second] = readRows();
+    if (verifyRoom && first.status !== "matched") {
+      await this.verifyMatchRoomInitialized(result, pool);
+      // RPC 中に別の要求が成立を確定できるので、最新の行で再検証する。
+      [first, second] = readRows();
+    }
+    if (first.status === "matched") {
+      this.completeMatchIntent(result);
+      return [this.store.toTicket(first), this.store.toTicket(second)];
     }
 
     const matchedAtMs = Date.now();
     const matchedAt = new Date(matchedAtMs).toISOString();
-    const resultJson = JSON.stringify(result);
     const searchPolicy = parseSearchPolicy(pool.searchPolicyJson);
     const firstQueuedAtMs = Date.parse(first.queuedAt ?? first.createdAt);
     const secondQueuedAtMs = Date.parse(second.queuedAt ?? second.createdAt);
@@ -244,6 +213,7 @@ export class MatchSettlement {
       getMatchmakingSearchWidth(searchPolicy, secondWaitTimeMs),
     );
 
+    const progress = this.store.readProgress();
     for (const ticketId of [firstId, secondId]) {
       this.ctx.storage.sql.exec(
         `UPDATE flarelobby_matchmaking_tickets
@@ -253,8 +223,8 @@ export class MatchSettlement {
         matchedAt,
         ticketId,
       );
-      this.store.incrementPoolRevision();
-      this.store.appendTicketEvent(ticketId, "matched", matchedAtMs);
+      progress.activeCount--;
+      this.store.appendTicketEvent(ticketId, "matched", matchedAtMs, progress);
     }
 
     this.completeMatchIntent(result);
@@ -343,7 +313,11 @@ export class MatchSettlement {
       .exec<{ candidateJson: string }>(
         `SELECT DISTINCT reserved_candidate_json AS candidateJson
          FROM flarelobby_matchmaking_tickets
-         WHERE status = 'reserved' AND reserved_candidate_json IS NOT NULL`,
+         WHERE status = 'reserved' AND reserved_candidate_json IS NOT NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM flarelobby_matchmaking_match_intents AS intent
+             WHERE intent.candidate_id = json_extract(reserved_candidate_json, '$.id')
+           )`,
       )
       .toArray();
 
@@ -557,7 +531,6 @@ export class MatchSettlement {
         cancelledAt,
         ticketId,
       );
-      this.store.incrementPoolRevision();
       this.store.appendTicketEvent(ticketId, "cancelled", cancelledAtMs);
     }
 

@@ -325,6 +325,35 @@ describe("カスタムルーム作成 Gateway", () => {
     );
   });
 
+  it("招待索引の障害後も最初の作成条件と結果を保持する", async () => {
+    const principal = crypto.randomUUID();
+    const body = {
+      requestId: crypto.randomUUID(),
+      joinMethod: "invitation",
+      name: "first",
+    };
+    const unavailable = {
+      ...env,
+      FLARE_LOBBY_DB: {
+        prepare: () => {
+          throw new Error("D1 unavailable");
+        },
+      },
+    } as unknown as Env;
+    const failed = await createRoom(body, principal, unavailable);
+    expect(failed.ok).toBe(false);
+    const conflict = await createRoom({ ...body, name: "second" }, principal);
+    await expect(conflict.json()).resolves.toMatchObject({ code: "CONFLICT" });
+    const retried = await createRoom(body, principal);
+    expect(retried.status).toBe(201);
+    const { invitationCode } = await retried.json<{ invitationCode: string }>();
+    const joined = await joinRoom(
+      { requestId: crypto.randomUUID(), invitationCode },
+      crypto.randomUUID(),
+    );
+    expect(joined.status).toBe(200);
+  });
+
   it("同じ requestId の異なる作成条件を競合として拒否する", async () => {
     const principalId = `principal-conflict-${crypto.randomUUID()}`;
     const requestId = `request-conflict-${crypto.randomUUID()}`;
@@ -744,11 +773,8 @@ describe("カスタムルーム作成 Gateway", () => {
     const failingRooms = {
       getByName: () => ({
         getProcessedCommand: async () => null,
-        initialize: async () => {
+        initializeCustomRoom: async () => {
           throw new Error("内部ストレージエラー");
-        },
-        recordProcessedCommand: async () => {
-          throw new Error("到達しない");
         },
       }),
     } as unknown as Env["FLARE_LOBBY_ROOMS"];
