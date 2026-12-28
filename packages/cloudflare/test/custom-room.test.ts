@@ -1050,27 +1050,39 @@ describe("カスタムルーム参加・退出の境界", () => {
     expect(invalidEncoding.status).toBe(400);
   });
 
-  it("参加の再送記録に失敗したら参加者・版・初回接続期限を一緒に戻す", async () => {
-    const { roomId } = await (
-      await createRoom({ requestId: crypto.randomUUID() }, crypto.randomUUID())
-    ).json<{ roomId: string }>();
-    const stub = env.FLARE_LOBBY_ROOMS.getByName(roomId);
-    const before = await stub.getSnapshot();
-    const operations = await stub.listScheduledOperations();
-    await runInDurableObject(stub, (_, state) => {
-      state.storage.sql.exec(
-        "UPDATE flarelobby_rooms SET processed_command_retention_ms = ?",
-        Number.MAX_SAFE_INTEGER,
+  it.each(["再送記録", "イベント履歴"])(
+    "参加の%sに失敗したら参加者・版・初回接続期限を一緒に戻す",
+    async (failure) => {
+      const { roomId } = await (
+        await createRoom(
+          { requestId: crypto.randomUUID() },
+          crypto.randomUUID(),
+        )
+      ).json<{ roomId: string }>();
+      const stub = env.FLARE_LOBBY_ROOMS.getByName(roomId);
+      const before = await stub.getSnapshot();
+      const operations = await stub.listScheduledOperations();
+      await runInDurableObject(stub, (_, state) => {
+        if (failure === "イベント履歴") {
+          state.storage.sql.exec(
+            "ALTER TABLE flarelobby_room_events RENAME TO unavailable_events",
+          );
+          return;
+        }
+        state.storage.sql.exec(
+          "UPDATE flarelobby_rooms SET processed_command_retention_ms = ?",
+          Number.MAX_SAFE_INTEGER,
+        );
+      });
+      const response = await joinRoom(
+        { roomId, requestId: crypto.randomUUID() },
+        crypto.randomUUID(),
       );
-    });
-    const response = await joinRoom(
-      { roomId, requestId: crypto.randomUUID() },
-      crypto.randomUUID(),
-    );
-    expect(response.ok).toBe(false);
-    expect(await stub.getSnapshot()).toEqual(before);
-    expect(await stub.listScheduledOperations()).toEqual(operations);
-  });
+      expect(response.ok).toBe(false);
+      expect(await stub.getSnapshot()).toEqual(before);
+      expect(await stub.listScheduledOperations()).toEqual(operations);
+    },
+  );
 
   it("参加の再送は同じ結果へ収束し、条件が違えば競合する", async () => {
     const hostId = `principal-join-replay-host-${crypto.randomUUID()}`;

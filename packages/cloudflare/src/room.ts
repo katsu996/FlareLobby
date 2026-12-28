@@ -564,7 +564,7 @@ export class RoomDurableObject
           const replay = this.persistence.readProcessedCommand(
             request.requestId,
           );
-          if (replay) return { value: replay.value, snapshot: undefined };
+          if (replay) return { value: replay.value, event: undefined };
         }
         const current = this.persistence.readRoomRow();
         if (current?.state === "finished")
@@ -630,11 +630,13 @@ export class RoomDurableObject
                 },
               }).command
             : joined;
-        return { value, snapshot: member ? undefined : snapshot };
+        const event = member ? undefined : createRoomSnapshotEvent(snapshot);
+        if (event) this.persistence.recordRoomEvent(event);
+        return { value, event };
       });
-      if (result.snapshot) this.broadcastRoomSnapshot(result.snapshot);
-      if (request || result.snapshot) await this.persistence.synchronizeAlarm();
-      if (result.snapshot) await this.indexSync.enqueueCustomRoomIndexSync();
+      if (result.event) this.broadcastProtocolMessage(result.event);
+      if (request || result.event) await this.persistence.synchronizeAlarm();
+      if (result.event) await this.indexSync.enqueueCustomRoomIndexSync();
       return result.value;
     });
   }
