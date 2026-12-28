@@ -8,6 +8,9 @@
  */
 import {
   pollRankedResult,
+  formatCustomResult,
+  isMove,
+  MOVE_LABELS,
   type Move,
   type RpsResultResponse,
 } from "../../shared/rps-browser.js";
@@ -75,12 +78,6 @@ const RANKED_POOL = {
   mode: "ranked-1v1",
   region: "jp",
 } satisfies MatchmakingPool;
-
-const MOVE_LABELS: Readonly<Record<Move, string>> = {
-  rock: "グー",
-  paper: "パー",
-  scissors: "チョキ",
-};
 
 const endpoint = __HOSTED_DEMO_CONFIG__.endpoint || window.location.origin;
 
@@ -732,8 +729,7 @@ function renderCustomResult(): void {
     return;
   }
 
-  const result = resolveResult(ownMove, opponentMove);
-  customResult.textContent = `${MOVE_LABELS[ownMove]} vs ${MOVE_LABELS[opponentMove]}：${result === "draw" ? "引き分け" : result === "win" ? "あなたの勝ち" : "あなたの負け"}`;
+  customResult.textContent = formatCustomResult(ownMove, opponentMove);
 }
 
 async function submitRankedMove(move: Move, resend: boolean): Promise<void> {
@@ -897,21 +893,6 @@ function showError(error: unknown): void {
 
 function isCancelled(error: unknown): boolean {
   return (error as { readonly code?: unknown }).code === "CANCELLED";
-}
-
-function isMove(value: unknown): value is Move {
-  return value === "rock" || value === "paper" || value === "scissors";
-}
-
-function resolveResult(own: Move, opponent: Move): "win" | "draw" | "lose" {
-  if (own === opponent) {
-    return "draw";
-  }
-  const win =
-    (own === "rock" && opponent === "scissors") ||
-    (own === "paper" && opponent === "rock") ||
-    (own === "scissors" && opponent === "paper");
-  return win ? "win" : "lose";
 }
 
 function createRequestId(prefix: string): string {
