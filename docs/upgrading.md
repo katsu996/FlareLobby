@@ -6,6 +6,12 @@ API・プロトコル・Durable Object Migration・D1 スキーマのどこが�
 版の付け方の考え方は [バージョン方針](./versioning.md)、
 現行の公開状態は [現行リリース情報](./releases/current.md) を参照してください。
 
+## 開発版の更新時の注意
+
+- Match Pool の SQLite は起動時に v7 へ移行し、待機順の部分インデックスを追加します。チケットと履歴の変換、D1 Migration や Binding の追加は不要です。旧コードへ戻す際もインデックスを残せます。
+- 公開ルーム一覧は `gameId` と `seasonId` の絞り込みには対応していません。SDK はこの 2 項目を送信しないため、独自の Gateway が利用している場合は更新前に確認してください。
+- Analytics Engine を集計する場合は、メトリクス名・操作名・結果に `blob2`・`blob3`・`blob4` を使用してください。[観測基盤](./observability.md)を参照してください。
+
 ## 標準の順序
 
 1. バックアップと復元の方針を確認する

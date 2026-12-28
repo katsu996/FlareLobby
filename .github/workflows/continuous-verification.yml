@@ -35,8 +35,9 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      - name: Typecheck documentation examples
-        run: pnpm exec tsc -p docs/tsconfig.json --noEmit
+      - name: Verify documentation and typecheck examples
+        run: pnpm verify:docs
+
       - name: Run tests and collect coverage
         run: pnpm test:coverage
       - name: Publish coverage summary
