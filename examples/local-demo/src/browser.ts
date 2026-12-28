@@ -2,7 +2,6 @@ import { createFlareLobbyClient } from "@flarelobby/client";
 import type {
   FlareLobbyClient,
   HostRoom,
-  MatchmakingTicket,
   PlayerRoom,
   Room,
 } from "@flarelobby/client";
@@ -55,24 +54,21 @@ const rankedConnection = element<HTMLElement>("ranked-connection");
 const customReady = element<HTMLButtonElement>("custom-ready");
 const customStart = element<HTMLButtonElement>("custom-start");
 const customMoveActions = element<HTMLElement>("custom-move-actions");
-const rankedStatus = element<HTMLElement>("ranked-status");
-const rankedProgress = element<HTMLElement>("ranked-progress");
 const rankedJoin = element<HTMLButtonElement>("ranked-join");
-const rankedCancel = element<HTMLButtonElement>("ranked-cancel");
 const notice = element<HTMLElement>("notice");
 const sessionPlayer = element<HTMLElement>("session-player");
 
 let playerId = localStorage.getItem("flarelobby-demo-player") ?? "";
 let client: DemoClient | undefined;
 let activeRoom: Room<DemoApp> | undefined;
-let activeTicket: MatchmakingTicket<DemoApp> | undefined;
 let activeMode: "custom" | "ranked" | undefined;
 let roomUnsubscribers: Array<() => void> = [];
 const session = createRpsSession(
   () => client,
   () => activeRoom,
-  RANKED_POOL.id,
+  RANKED_POOL,
   showError,
+  setNotice,
 );
 const {
   customMoves,
@@ -126,7 +122,6 @@ element<HTMLButtonElement>("ranked-leave").addEventListener(
 customReady.addEventListener("click", () => void toggleReady());
 customStart.addEventListener("click", () => void startCustomMatch());
 rankedJoin.addEventListener("click", () => void joinRankedQueue());
-rankedCancel.addEventListener("click", () => void cancelRankedQueue());
 
 element<HTMLFormElement>("custom-create-form").addEventListener(
   "submit",
@@ -243,57 +238,14 @@ async function joinRankedQueue(): Promise<void> {
   if (!(await leaveRoom(false))) return;
   activeMode = "ranked";
   rankedJoin.disabled = true;
-  rankedCancel.classList.remove("hidden");
-  rankedStatus.textContent = "チケットを作成しています…";
-  rankedProgress.textContent = "";
   try {
-    const ticket = await current.joinMatchmaking(RANKED_POOL, {
-      requestId: createRequestId("ranked-ticket"),
-      inputMethod: "keyboard_mouse",
-    });
-    activeTicket = ticket;
-    const stopProgress = ticket.on("progress", (progress) => {
-      rankedStatus.textContent = `キュー状態: ${progress.ticket.status}`;
-      rankedProgress.textContent = `待機 ${Math.round(progress.waitingTimeMs / 1_000)}秒 / 検索幅 ±${Math.round(progress.searchWidth)} / 待機 ${progress.waitingCount}人`;
-    });
-    roomUnsubscribers.push(stopProgress);
-    setNotice(
-      "ランクキューに参加しました。もう1つのブラウザでも参加してください。",
-      "success",
-    );
-    const room = await ticket.waitForMatch();
-    stopProgress();
-    activeTicket = undefined;
-    rankedCancel.classList.add("hidden");
-    if (!(await openRoom(room, "ranked"))) return;
+    const room = await session.waitForRankedRoom(current);
+    if (!room || !(await openRoom(room, "ranked"))) return;
     setNotice("対戦Roomへ接続しました。手を選んでください。", "success");
   } catch (error) {
-    activeTicket = undefined;
-    rankedJoin.disabled = false;
-    rankedCancel.classList.add("hidden");
-    if (isCancelled(error)) {
-      rankedStatus.textContent = "キューを取消しました。";
-      return;
-    }
     showError(error);
-  }
-}
-
-async function cancelRankedQueue(): Promise<void> {
-  const ticket = activeTicket;
-  if (ticket === undefined) {
-    return;
-  }
-
-  try {
-    await ticket.cancel({ requestId: createRequestId("ranked-cancel") });
-    activeTicket = undefined;
-    rankedJoin.disabled = false;
-    rankedCancel.classList.add("hidden");
-    rankedStatus.textContent = "キューを取消しました。";
-    rankedProgress.textContent = "";
-  } catch (error) {
-    showError(error);
+  } finally {
+    rankedJoin.disabled = activeRoom !== undefined;
   }
 }
 
@@ -482,7 +434,7 @@ async function leaveRoom(showNotice = true, logout = false): Promise<boolean> {
 
 async function logout(): Promise<void> {
   await leaveRoom(false, true);
-  await cancelRankedQueue();
+  await session.cancelRankedQueue();
   client?.dispose();
   client = undefined;
   sessionPlayer.textContent = "未接続";
@@ -511,10 +463,6 @@ function showError(error: unknown): void {
     typeof value.message === "string" ? value.message : "通信に失敗しました。",
     "danger",
   );
-}
-
-function isCancelled(error: unknown): boolean {
-  return (error as { readonly code?: unknown }).code === "CANCELLED";
 }
 
 function displayPlayer(value: string): string {

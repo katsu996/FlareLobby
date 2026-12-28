@@ -221,4 +221,23 @@ export function migrateMatchPoolSchema(sql: SqlStorage): void {
       Date.now(),
     );
   }
+
+  if (currentVersion < 8) {
+    sql.exec(
+      `
+      CREATE TABLE flarelobby_commands_v8 (
+        request_id TEXT NOT NULL, command TEXT NOT NULL, player_id TEXT NOT NULL,
+        payload_json TEXT NOT NULL, result_json TEXT NOT NULL, created_at INTEGER NOT NULL,
+        PRIMARY KEY (player_id, request_id)
+      );
+      INSERT INTO flarelobby_commands_v8
+        SELECT request_id, command, player_id, payload_json, result_json, created_at
+        FROM flarelobby_matchmaking_processed_commands;
+      DROP TABLE flarelobby_matchmaking_processed_commands;
+      ALTER TABLE flarelobby_commands_v8 RENAME TO flarelobby_matchmaking_processed_commands;
+      CREATE INDEX idx_command_ticket ON flarelobby_matchmaking_processed_commands(json_extract(result_json,'$.id')) WHERE json_valid(result_json);
+      INSERT INTO flarelobby_matchmaking_schema_migrations (version, applied_at) VALUES (8, ?)`,
+      Date.now(),
+    );
+  }
 }

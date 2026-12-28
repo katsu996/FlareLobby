@@ -16,7 +16,13 @@ import type {
   Team,
   Timestamp,
 } from "@flarelobby/core";
-import { isJsonObject, isJsonValue } from "../json.js";
+import {
+  isJsonObject,
+  isJsonValue,
+  isRecord,
+  isNonEmptyString,
+} from "../json.js";
+export { isRecord, isNonEmptyString };
 import type { GatewayPrincipalEnvelope } from "../security.js";
 import type { RoomInitializationOptions } from "../room.js";
 import type {
@@ -1080,16 +1086,6 @@ function isMatchmakingTicketStatus(
     value === "cancelled" ||
     value === "expired"
   );
-}
-
-export function isRecord(
-  value: unknown,
-): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
 }
 
 function isSafeTimestamp(value: unknown): value is number {

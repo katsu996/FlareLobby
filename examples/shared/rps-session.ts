@@ -1,5 +1,9 @@
-import type { FlareLobbyClient, Room } from "@flarelobby/client";
-import type { AnyFlareLobbyApp } from "@flarelobby/core";
+import type {
+  FlareLobbyClient,
+  Room,
+  MatchmakingTicket,
+} from "@flarelobby/client";
+import type { AnyFlareLobbyApp, MatchmakingPool } from "@flarelobby/core";
 import {
   formatCustomResult,
   MOVE_LABELS,
@@ -18,10 +22,61 @@ export function setRankedMoveButtonsDisabled(disabled: boolean): void {
 export function createRpsSession<T extends AnyFlareLobbyApp>(
   getClient: () => FlareLobbyClient<T> | undefined,
   getRoom: () => Room<T> | undefined,
-  poolId: string,
+  pool: MatchmakingPool,
   showError: (error: unknown) => void,
+  setNotice: (message: string) => void,
   busy: () => boolean = () => false,
 ) {
+  const rankedStatus = document.getElementById("ranked-status")!;
+  const rankedProgress = document.getElementById("ranked-progress")!;
+  const rankedCancel = document.getElementById("ranked-cancel")!;
+  let pending: Promise<MatchmakingTicket<T>> | undefined;
+
+  async function waitForRankedRoom(client: FlareLobbyClient<T>) {
+    if (pending) return;
+    rankedCancel.classList.remove("hidden");
+    rankedStatus.textContent = "チケットを作成しています…";
+    rankedProgress.textContent = "";
+    let unsubscribe: (() => void) | undefined;
+    try {
+      pending = client.joinMatchmaking(pool, {
+        requestId: `ranked-ticket-${crypto.randomUUID()}`,
+        inputMethod: "keyboard_mouse",
+      });
+      const ticket = await pending;
+      unsubscribe = ticket.on("progress", (progress) => {
+        rankedStatus.textContent = `キュー状態: ${progress.ticket.status}`;
+        rankedProgress.textContent = `待機 ${Math.round(progress.waitingTimeMs / 1_000)}秒 / 検索幅 ±${Math.round(progress.searchWidth)} / 待機 ${progress.waitingCount}人`;
+      });
+      setNotice(
+        "ランクキューに参加しました。もう1つのブラウザでも参加してください。",
+      );
+      return await ticket.waitForMatch();
+    } catch (error) {
+      if ((error as { code?: unknown })?.code !== "CANCELLED") throw error;
+      rankedStatus.textContent = "キューを取消しました。";
+      rankedProgress.textContent = "";
+    } finally {
+      unsubscribe?.();
+      pending = undefined;
+      rankedCancel.classList.add("hidden");
+    }
+  }
+
+  async function cancelRankedQueue() {
+    if (!pending) return;
+    try {
+      // 作成中は応答を待ち、サーバーに残るチケットも取り消す。
+      const ticket = await pending;
+      await ticket.cancel({
+        requestId: `ranked-cancel-${crypto.randomUUID()}`,
+      });
+    } catch (error) {
+      showError(error);
+    }
+  }
+  rankedCancel.addEventListener("click", () => void cancelRankedQueue());
+
   const customResult = document.getElementById("custom-result")!;
   const rankedResult = document.getElementById("ranked-result")!;
   const rankedResend = document.getElementById("ranked-resend")!;
@@ -53,7 +108,7 @@ export function createRpsSession<T extends AnyFlareLobbyApp>(
     const client = getClient();
     if (!client) return;
     try {
-      const rating = await client.getRating(poolId);
+      const rating = await client.getRating(pool.id);
       if (getClient() === client)
         rankedRating.textContent = String(Math.round(rating.value));
     } catch {
@@ -146,6 +201,8 @@ export function createRpsSession<T extends AnyFlareLobbyApp>(
   }
 
   return {
+    waitForRankedRoom,
+    cancelRankedQueue,
     customMoves,
     renderCustomResult,
     refreshRating,

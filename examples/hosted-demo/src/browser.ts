@@ -17,7 +17,6 @@ import { createFlareLobbyClient } from "@flarelobby/client";
 import type {
   FlareLobbyClient,
   HostRoom,
-  MatchmakingTicket,
   PlayerRoom,
   Room,
 } from "@flarelobby/client";
@@ -124,10 +123,7 @@ const rankedConnection = element<HTMLElement>("ranked-connection");
 const customReady = element<HTMLButtonElement>("custom-ready");
 const customStart = element<HTMLButtonElement>("custom-start");
 const customMoveActions = element<HTMLElement>("custom-move-actions");
-const rankedStatus = element<HTMLElement>("ranked-status");
-const rankedProgress = element<HTMLElement>("ranked-progress");
 const rankedJoin = element<HTMLButtonElement>("ranked-join");
-const rankedCancel = element<HTMLButtonElement>("ranked-cancel");
 const notice = element<HTMLElement>("notice");
 const sessionPlayer = element<HTMLElement>("session-player");
 const inviteBanner = element<HTMLElement>("invite-banner");
@@ -137,7 +133,6 @@ const inviteCodeInput = element<HTMLInputElement>("custom-code-input");
 
 let client: HostedDemoClient | undefined;
 let activeRoom: Room<HostedDemoApp> | undefined;
-let activeTicket: MatchmakingTicket<HostedDemoApp> | undefined;
 let activeMode: "custom" | "ranked" | undefined;
 let roomUnsubscribers: Array<() => void> = [];
 let pendingInviteCode: string | null = parseInviteCodeFromHash(
@@ -147,8 +142,9 @@ let busy = false;
 const session = createRpsSession(
   () => client,
   () => activeRoom,
-  RANKED_POOL.id,
+  RANKED_POOL,
   showError,
+  setNotice,
   () => busy,
 );
 const {
@@ -196,7 +192,6 @@ element<HTMLButtonElement>("ranked-leave").addEventListener(
 customReady.addEventListener("click", () => void toggleReady());
 customStart.addEventListener("click", () => void startCustomMatch());
 rankedJoin.addEventListener("click", () => void joinRankedQueue());
-rankedCancel.addEventListener("click", () => void cancelRankedQueue());
 
 element<HTMLFormElement>("custom-create-form").addEventListener(
   "submit",
@@ -380,7 +375,8 @@ function showMode(mode?: "custom" | "ranked"): void {
 function renderControls(): void {
   const locked = busy || client === undefined;
   guestStart.disabled = busy;
-  rankedJoin.disabled = locked || activeTicket !== undefined;
+  rankedJoin.disabled =
+    locked || (activeMode === "ranked" && activeRoom !== undefined);
   if (activeRoom && activeMode === "custom") renderRoom(activeRoom.snapshot);
   else customReady.disabled = true;
   setRankedMoveButtonsDisabled(
@@ -473,60 +469,15 @@ async function joinRankedQueue(): Promise<void> {
     return;
   }
   activeMode = "ranked";
-  rankedCancel.classList.remove("hidden");
-  rankedStatus.textContent = "チケットを作成しています…";
-  rankedProgress.textContent = "";
   renderControls();
   try {
-    const ticket = await current.joinMatchmaking(RANKED_POOL, {
-      requestId: createRequestId("ranked-ticket"),
-      inputMethod: "keyboard_mouse",
-    });
-    activeTicket = ticket;
-    const stopProgress = ticket.on("progress", (progress) => {
-      rankedStatus.textContent = `キュー状態: ${progress.ticket.status}`;
-      rankedProgress.textContent = `待機 ${Math.round(progress.waitingTimeMs / 1_000)}秒 / 検索幅 ±${Math.round(progress.searchWidth)} / 待機 ${progress.waitingCount}人`;
-    });
-    roomUnsubscribers.push(stopProgress);
-    setNotice(
-      "ランクキューに参加しました。もう1つのブラウザでも参加してください。",
-      "success",
-    );
-    const room = await ticket.waitForMatch();
-    stopProgress();
-    activeTicket = undefined;
-    rankedCancel.classList.add("hidden");
-    if (!(await openRoom(room, "ranked"))) return;
+    const room = await session.waitForRankedRoom(current);
+    if (!room || !(await openRoom(room, "ranked"))) return;
     setNotice("対戦Roomへ接続しました。手を選んでください。", "success");
-  } catch (error) {
-    activeTicket = undefined;
-    rankedCancel.classList.add("hidden");
-    if (isCancelled(error)) {
-      rankedStatus.textContent = "キューを取消しました。";
-    } else {
-      showError(error);
-    }
-  } finally {
-    setBusy(false);
-    renderControls();
-  }
-}
-
-async function cancelRankedQueue(): Promise<void> {
-  const ticket = activeTicket;
-  if (ticket === undefined) {
-    return;
-  }
-
-  try {
-    await ticket.cancel({ requestId: createRequestId("ranked-cancel") });
-    activeTicket = undefined;
-    rankedCancel.classList.add("hidden");
-    rankedStatus.textContent = "キューを取消しました。";
-    rankedProgress.textContent = "";
   } catch (error) {
     showError(error);
   } finally {
+    setBusy(false);
     renderControls();
   }
 }
@@ -735,7 +686,7 @@ async function leaveRoom(showNotice = true, logout = false): Promise<boolean> {
 
 async function logout(): Promise<void> {
   await leaveRoom(false, true);
-  await cancelRankedQueue();
+  await session.cancelRankedQueue();
   client?.dispose();
   client = undefined;
   try {
@@ -774,10 +725,6 @@ function showError(error: unknown): void {
     typeof value.message === "string" ? value.message : "通信に失敗しました。",
     "danger",
   );
-}
-
-function isCancelled(error: unknown): boolean {
-  return (error as { readonly code?: unknown }).code === "CANCELLED";
 }
 
 function createRequestId(prefix: string): string {

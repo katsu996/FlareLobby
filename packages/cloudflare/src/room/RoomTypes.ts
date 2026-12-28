@@ -35,6 +35,7 @@ export interface RoomWebSocketAttachment {
   readonly connectedAt: Timestamp;
   readonly resumeId: string;
   readonly connectionGeneration: string;
+  readonly hostAllowed: boolean;
   readonly maxWebSocketMessageBytes: number;
   readonly maxMessagesPerMinute: number;
 }
@@ -251,6 +252,13 @@ export interface RoomCreationRequest {
   readonly payload: JsonValue;
   readonly joinToken: string;
   readonly websocketUrl: string;
+}
+
+export interface RoomJoinRequest {
+  readonly requestId: string;
+  readonly payload: JsonValue;
+  readonly websocketUrl: string;
+  readonly joinTokenTtlMs: number;
 }
 
 /** 永続化された処理済みコマンドです。 */

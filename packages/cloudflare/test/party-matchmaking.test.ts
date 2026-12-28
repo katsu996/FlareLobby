@@ -272,6 +272,17 @@ describe("パーティー単位のマッチング統合", () => {
     });
     const ticket = await stub.createTicket(request);
     expect(ticket.status).toBe("waiting");
+    expect((await stub.getActiveTicket({ gatewayPrincipal: member }))?.id).toBe(
+      ticket.id,
+    );
+    await runInDurableObject(stub, async (instance: MatchPoolDurableObject) => {
+      await expect(
+        instance.cancelTicket({
+          gatewayPrincipal: member,
+          ticketId: ticket.id,
+        }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    });
     expect(ticket.players?.map((player) => player.id).sort()).toEqual(
       [...party.memberPlayerIds].sort(),
     );

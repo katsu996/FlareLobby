@@ -163,6 +163,7 @@ export function readWebSocketAttachment(
     connectedAt,
     resumeId,
     connectionGeneration,
+    hostAllowed: value["hostAllowed"] === true,
     maxWebSocketMessageBytes,
     maxMessagesPerMinute,
   });

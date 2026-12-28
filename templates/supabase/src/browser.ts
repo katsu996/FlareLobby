@@ -149,6 +149,7 @@ async function signOut(): Promise<void> {
 }
 
 async function createRoom(): Promise<void> {
+  await cancelQueue(false);
   await leaveRoom(false);
   const room = await getClient().createCustomRoom({
     requestId: crypto.randomUUID(),
@@ -163,6 +164,7 @@ async function createRoom(): Promise<void> {
 }
 
 async function joinRoom(): Promise<void> {
+  await cancelQueue(false);
   await leaveRoom(false);
   const invitationCode = requiredInput("invitation-code")
     .value.trim()
@@ -232,6 +234,8 @@ async function joinQueue(): Promise<void> {
     .waitForMatch()
     .then((room) => {
       if (activeTicket !== ticket) {
+        if (!room.closed)
+          void room.leave().catch((error: unknown) => log(toMessage(error)));
         return;
       }
       activeTicket = undefined;

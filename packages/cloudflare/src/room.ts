@@ -15,6 +15,7 @@ import type {
   Timestamp,
 } from "@flarelobby/core";
 import {
+  issueJoinToken,
   issueResumeToken,
   readWebSocketJoinToken,
   validateWebSocketCommand,
@@ -40,6 +41,7 @@ import { executeTransition, writeRoomState } from "./room/RoomStateMachine.js";
 import type {
   RoomWebSocketAttachment,
   RoomCreationRequest,
+  RoomJoinRequest,
   RoomInitializationOptions,
   RoomParticipantJoinOptions,
   RoomParticipantJoinResult,
@@ -473,6 +475,27 @@ export class RoomDurableObject
   public async join(
     options: RoomParticipantJoinOptions,
   ): Promise<RoomParticipantJoinResult> {
+    return this.joinRoom(options);
+  }
+
+  public async joinCustomRoom(
+    options: RoomParticipantJoinOptions,
+    request: RoomJoinRequest,
+  ): Promise<RoomProcessedCommand> {
+    return this.joinRoom(options, request);
+  }
+
+  private joinRoom(
+    options: RoomParticipantJoinOptions,
+  ): Promise<RoomParticipantJoinResult>;
+  private joinRoom(
+    options: RoomParticipantJoinOptions,
+    request: RoomJoinRequest,
+  ): Promise<RoomProcessedCommand>;
+  private async joinRoom(
+    options: RoomParticipantJoinOptions,
+    request?: RoomJoinRequest,
+  ) {
     const context =
       options.observability ?? createObservabilityContext(undefined);
     const sink = createObservabilitySink(this.env.FLARE_LOBBY_ANALYTICS);
@@ -487,6 +510,12 @@ export class RoomDurableObject
       }
 
       const normalized = normalizeParticipantJoinOptions(options);
+      if (request) {
+        const replay = await this.persistence.getProcessedCommand(
+          request.requestId,
+        );
+        if (replay) return replay;
+      }
       const room = this.persistence.readRoomRow();
 
       if (room === undefined) {
@@ -516,45 +545,56 @@ export class RoomDurableObject
       const existing = this.persistence.readParticipantByPlayerId(
         principal.playerId,
       );
+      const participantId =
+        existing?.participantId ?? `participant-${crypto.randomUUID()}`;
+      const token =
+        request &&
+        (await issueJoinToken(this.env.FLARE_LOBBY_TOKEN_SECRET, {
+          principal,
+          roomId: room.roomId,
+          participantId,
+          role: normalized.role,
+          expiresAt: Date.now() + request.joinTokenTtlMs,
+        }));
+      if (token && !token.ok) throw token.error;
 
-      if (existing !== undefined) {
-        if (existing.kind !== normalized.role) {
-          throw new FlareLobbyError("CONFLICT", {
-            message: "同じ主体を別の役割で重複参加させることはできません。",
-          });
+      // 認証情報の検証・署名中に別の要求が参加や退出を確定できる。
+      const result = this.ctx.storage.transactionSync(() => {
+        if (request) {
+          const replay = this.persistence.readProcessedCommand(
+            request.requestId,
+          );
+          if (replay) return { value: replay.value, event: undefined };
         }
-
-        const snapshot = this.persistence.readSnapshot();
-
-        /* istanbul ignore next -- 直前に書き込んだ状態を読むため、欠落は起きない防御です。 */
-        if (snapshot === null) {
-          throw new FlareLobbyError("CONNECTION_FAILED");
-        }
-
-        return {
-          participantId: existing.participantId,
-          role: existing.kind,
-          snapshot,
-        };
-      }
-
-      const limit =
-        normalized.role === "player" ? room.maxPlayers : room.maxSpectators;
-      const count = this.ctx.storage.sql
-        .exec<{ count: number }>(
-          "SELECT COUNT(*) AS count FROM flarelobby_room_participants WHERE kind = ?",
-          normalized.role,
+        const current = this.persistence.readRoomRow();
+        if (current?.state === "finished")
+          throw new FlareLobbyError("ROOM_FINISHED");
+        if (current?.state !== "waiting" || current.roomId !== room.roomId)
+          throw new FlareLobbyError("CONFLICT");
+        const member = this.persistence.readParticipantByPlayerId(
+          principal.playerId,
+        );
+        if (
+          member?.participantId !== existing?.participantId ||
+          (member && member.kind !== normalized.role)
         )
-        .one().count;
+          throw new FlareLobbyError("CONFLICT");
+        if (!member) {
+          const limit =
+            normalized.role === "player" ? room.maxPlayers : room.maxSpectators;
+          const count = this.ctx.storage.sql
+            .exec<{ count: number }>(
+              "SELECT COUNT(*) AS count FROM flarelobby_room_participants WHERE kind = ?",
+              normalized.role,
+            )
+            .one().count;
 
-      if (limit === null || count >= limit) {
-        throw new FlareLobbyError("ROOM_FULL");
-      }
+          if (limit === null || count >= limit) {
+            throw new FlareLobbyError("ROOM_FULL");
+          }
 
-      const participantId = `participant-${crypto.randomUUID()}`;
-
-      this.ctx.storage.sql.exec(
-        `INSERT INTO flarelobby_room_participants (
+          this.ctx.storage.sql.exec(
+            `INSERT INTO flarelobby_room_participants (
         participant_id,
         kind,
         player_id,
@@ -562,33 +602,42 @@ export class RoomDurableObject
         ready,
         joined_at
       ) VALUES (?, ?, ?, NULL, 0, ?)`,
-        participantId,
-        normalized.role,
-        principal.playerId,
-        Date.now(),
-      );
-      this.scheduleInitialConnection(
-        participantId,
-        room.disconnectGracePeriodMs,
-      );
-      this.persistence.incrementRevision(room.revision);
-
-      const snapshot = this.persistence.readSnapshot();
-
-      /* istanbul ignore next -- 直前に書き込んだ状態を読むため、欠落は起きない防御です。 */
-      if (snapshot === null) {
-        throw new FlareLobbyError("CONNECTION_FAILED");
-      }
-
-      this.broadcastRoomSnapshot(snapshot);
-      await this.persistence.synchronizeAlarm();
-      await this.indexSync.enqueueCustomRoomIndexSync();
-
-      return {
-        participantId,
-        role: normalized.role,
-        snapshot,
-      };
+            participantId,
+            normalized.role,
+            principal.playerId,
+            Date.now(),
+          );
+          this.scheduleInitialConnection(
+            participantId,
+            room.disconnectGracePeriodMs,
+          );
+          this.persistence.incrementRevision(current.revision);
+        }
+        const snapshot = this.persistence.readRequiredSnapshot();
+        const joined = { participantId, role: normalized.role, snapshot };
+        const value =
+          request && token
+            ? this.persistence.writeProcessedCommand({
+                requestId: request.requestId,
+                command: "custom_room.join",
+                payload: request.payload,
+                result: {
+                  ...joined,
+                  snapshot: snapshot as unknown as JsonValue,
+                  roomId: room.roomId,
+                  joinToken: token.value,
+                  websocketUrl: request.websocketUrl,
+                },
+              }).command
+            : joined;
+        const event = member ? undefined : createRoomSnapshotEvent(snapshot);
+        if (event) this.persistence.recordRoomEvent(event);
+        return { value, event };
+      });
+      if (result.event) this.broadcastProtocolMessage(result.event);
+      if (request || result.event) await this.persistence.synchronizeAlarm();
+      if (result.event) await this.indexSync.enqueueCustomRoomIndexSync();
+      return result.value;
     });
   }
 

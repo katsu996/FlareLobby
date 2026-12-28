@@ -35,10 +35,9 @@ import {
   ratingBatchApplied,
   normalizeRatingError,
   isRatingResult,
-  isRecord,
-  isNonEmptyString,
   isSafeInteger,
 } from "./rating-storage.js";
+import { isRecord, isNonEmptyString } from "./json.js";
 
 /** Pool/Season で利用するレーティング方式です。省略時は `elo` です。 */
 export type RatingAlgorithm = "elo" | "glicko-2";
@@ -219,8 +218,12 @@ export async function getPartyRatings(
   const config = normalizeRatingConfiguration(configuration);
   await ensureRatingSchema(database);
   await ensureRatingRows(database, normalizedPool, ids, config);
-  const [, rows] = await readRatingState(database, normalizedPool, ids);
-  if (!rows) throw new FlareLobbyError("CONNECTION_FAILED");
+  const rows = await readRatingState(
+    database,
+    normalizedPool,
+    ids,
+    config.algorithm,
+  );
   const byId = new Map(rows.map((row) => [row.playerId, row]));
   return memberIds.map((id) => toRating(requireRatingRow(byId.get(id))));
 }
@@ -272,25 +275,20 @@ export async function registerMatchResult(
   );
 
   for (let attempt = 0; attempt <= retryCount; attempt += 1) {
-    const [season, ratings] = await readRatingState(database, normalizedPool, [
-      normalizedInput.playerAId,
-      normalizedInput.playerBId,
-    ]);
-    const ratingA = ratings?.find(
+    const ratings = await readRatingState(
+      database,
+      normalizedPool,
+      [normalizedInput.playerAId, normalizedInput.playerBId],
+      normalizedConfiguration.algorithm,
+    );
+    const ratingA = ratings.find(
       (row) => row.playerId === normalizedInput.playerAId,
     );
-    const ratingB = ratings?.find(
+    const ratingB = ratings.find(
       (row) => row.playerId === normalizedInput.playerBId,
     );
 
-    if (season && season.algorithm !== normalizedConfiguration.algorithm) {
-      throw new FlareLobbyError("CONFLICT", {
-        message: "レーティング方式が Season の作成時設定と一致しません。",
-      });
-    }
-
-    if (!season || !ratingA || !ratingB)
-      throw new FlareLobbyError("CONNECTION_FAILED");
+    if (!ratingA || !ratingB) throw new FlareLobbyError("CONNECTION_FAILED");
     const calculation = calculateDuel(
       normalizedConfiguration,
       ratingA,
@@ -410,15 +408,10 @@ export async function registerMatchResult(
         ),
       ]);
 
-      if (!ratingBatchApplied(results, participants.length)) {
-        if (attempt < retryCount) {
-          continue;
-        }
-
-        throw new FlareLobbyError("CONFLICT", {
-          message: "レーティングの版競合を解決できませんでした。",
-        });
-      }
+      if (
+        !ratingBatchApplied(results, participants.length, attempt, retryCount)
+      )
+        continue;
 
       const stored = await readMatchRecord(database, normalizedInput.matchId);
       if (stored === null) {
@@ -499,18 +492,12 @@ export async function registerTeamMatchResult(
   );
 
   for (let attempt = 0; attempt <= retryCount; attempt += 1) {
-    const [season, ratings] = await readRatingState(database, normalizedPool, [
-      ...normalizedInput.playerAIds,
-      ...normalizedInput.playerBIds,
-    ]);
-
-    if (season && season.algorithm !== normalizedConfiguration.algorithm) {
-      throw new FlareLobbyError("CONFLICT", {
-        message: "レーティング方式が Season の作成時設定と一致しません。",
-      });
-    }
-
-    if (!season || !ratings) throw new FlareLobbyError("CONNECTION_FAILED");
+    const ratings = await readRatingState(
+      database,
+      normalizedPool,
+      [...normalizedInput.playerAIds, ...normalizedInput.playerBIds],
+      normalizedConfiguration.algorithm,
+    );
     const participants = calculateTeamParticipants(
       normalizedConfiguration,
       ratings,
@@ -603,15 +590,10 @@ export async function registerTeamMatchResult(
 
       const results = await database.batch(statements);
 
-      if (!ratingBatchApplied(results, participants.length)) {
-        if (attempt < retryCount) {
-          continue;
-        }
-
-        throw new FlareLobbyError("CONFLICT", {
-          message: "レーティングの版競合を解決できませんでした。",
-        });
-      }
+      if (
+        !ratingBatchApplied(results, participants.length, attempt, retryCount)
+      )
+        continue;
 
       const stored = await readTeamMatchRecord(
         database,
@@ -796,19 +778,15 @@ function normalizePlayerIdList(
   value: unknown,
   fieldName: string,
 ): readonly string[] {
-  if (
-    !Array.isArray(value) ||
-    value.length === 0 ||
-    value.some(
-      (playerId) => typeof playerId !== "string" || playerId.length === 0,
-    )
-  ) {
+  if (!Array.isArray(value) || value.length === 0) {
     throw new FlareLobbyError("INVALID_PAYLOAD", {
       message: `${fieldName} は 1 人以上のプレイヤー ID の配列で指定してください。`,
     });
   }
   const unique = Object.freeze(
-    [...new Set(value as string[])].sort(compareStrings),
+    [
+      ...new Set(Array.from(value, (id) => normalizeIdentifier(id, fieldName))),
+    ].sort(compareStrings),
   );
   if (unique.length !== value.length) {
     throw new FlareLobbyError("INVALID_PAYLOAD", {

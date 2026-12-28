@@ -341,9 +341,11 @@ export class TicketPersistence {
     return this.ctx.storage.sql
       .exec<TicketRow>(
         `${SELECT_TICKET}
-         WHERE player_id = ? AND status IN ('creating', 'waiting', 'reserved')
-         ORDER BY created_at ASC, ticket_id ASC
-         LIMIT 1`,
+         WHERE ticket_id = COALESCE(
+           (SELECT ticket_id FROM flarelobby_matchmaking_queue_players WHERE player_id = ?1),
+           (SELECT ticket_id FROM flarelobby_matchmaking_tickets WHERE player_id = ?1
+             AND status IN ('creating', 'waiting', 'reserved'))
+         ) AND status IN ('creating', 'waiting', 'reserved')`,
         playerId,
       )
       .toArray()[0];
@@ -612,6 +614,7 @@ export class TicketPersistence {
   }
 
   public readProcessedCommand(
+    playerId: string,
     requestId: string,
   ): ProcessedCommandRow | undefined {
     return this.ctx.storage.sql
@@ -624,7 +627,8 @@ export class TicketPersistence {
           result_json AS resultJson,
           created_at AS createdAt
          FROM flarelobby_matchmaking_processed_commands
-         WHERE request_id = ?`,
+         WHERE player_id = ? AND request_id = ?`,
+        playerId,
         requestId,
       )
       .toArray()[0];

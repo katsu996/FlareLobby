@@ -257,6 +257,27 @@ describe("ローカルデモのブラウザUI", () => {
     expect(customRoom.leave).toHaveBeenCalledOnce();
   });
 
+  it("作成中の取消をチケット到着後に実行し、購読を解除する", async () => {
+    await boot();
+    element("player-input").value = "alice";
+    await element("login-form").fire("submit");
+    const creating = Promise.withResolvers<TicketMock>();
+    const waiting = Promise.withResolvers<never>();
+    const off = vi.fn();
+    client.joinMatchmaking.mockReturnValueOnce(creating.promise);
+    ticket["on"]!.mockReturnValueOnce(off);
+    ticket.waitForMatch.mockReturnValueOnce(waiting.promise);
+    ticket.cancel.mockImplementationOnce(async () =>
+      waiting.reject({ code: "CANCELLED" }),
+    );
+    await element("ranked-join").fire("click");
+    await element("ranked-cancel").fire("click");
+    creating.resolve(ticket);
+    await vi.waitFor(() => expect(off).toHaveBeenCalledOnce());
+    expect(ticket.cancel).toHaveBeenCalledOnce();
+    expect(element("ranked-join").disabled).toBe(false);
+  });
+
   it("ランクマッチの参加、結果送信、再送、取消、ログアウトを処理する", async () => {
     await boot();
     element("player-input").value = "alice";
@@ -365,7 +386,11 @@ describe("ローカルデモのランク対戦退出", () => {
     const pending = Promise.withResolvers<unknown>();
     client.request.mockReturnValueOnce(pending.promise);
     await element("ranked-join").fire("click");
-    expect(client.request).toHaveBeenCalledWith("/v1/demo/rps/matches/match-1");
+    await vi.waitFor(() =>
+      expect(client.request).toHaveBeenCalledWith(
+        "/v1/demo/rps/matches/match-1",
+      ),
+    );
     await element("ranked-leave").fire("click");
     const before = element("ranked-result").textContent;
     pending.resolve({ matchId: "match-1", yourMove: "rock", result: null });

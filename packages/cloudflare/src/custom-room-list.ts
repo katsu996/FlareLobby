@@ -1,4 +1,5 @@
 import { FlareLobbyError } from "@flarelobby/core";
+import { isRecord, isNonEmptyString } from "./json.js";
 import { encodeBase64Url, decodeBase64Url } from "./base64url.js";
 import type {
   AnyFlareLobbyApp,
@@ -578,14 +579,6 @@ function constantTimeEqual(left: Uint8Array, right: Uint8Array): boolean {
   }
 
   return difference === 0;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
 }
 
 function isSafeInteger(value: unknown): value is number {

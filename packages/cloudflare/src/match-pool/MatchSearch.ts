@@ -1,5 +1,6 @@
 import {
   getNextMatchmakingSearchAt,
+  shouldContinueMatchmakingSearch,
   selectMatchCandidates,
 } from "@flarelobby/core";
 import type {
@@ -46,14 +47,14 @@ export class MatchSearch {
       : candidates;
     // 上限到達時だけ追加探索を予約。成立がなければ再予約せず、DO 再生成後も継続できる。
     if (reserve) {
-      const next =
-        selected.length > 0 &&
-        (selected.length === policy.maxMatchesPerSearch ||
-          rows.length === policy.maxTicketsPerSearch) &&
-        progress !== undefined &&
-        progress.waitingCount >= 2
-          ? nowMs + 1
-          : null;
+      const next = shouldContinueMatchmakingSearch(
+        policy,
+        rows.length,
+        selected.length,
+        progress?.waitingCount ?? 0,
+      )
+        ? nowMs + 1
+        : null;
       if (pool.continueSearchAt !== next) {
         this.ctx.storage.sql.exec(
           "UPDATE flarelobby_matchmaking_pools SET continue_search_at = ? WHERE singleton_id = 1",

@@ -617,45 +617,34 @@ function stageMigrations(consumer) {
   log("配布 Migration だけでローカル D1 を初期化します。");
   // 既存 state を使わず、配布物だけの fresh state で検証する。
   rmSync(join(consumer, ".wrangler"), { recursive: true, force: true });
-  runSync(
-    pnpm,
-    [
-      "exec",
-      "wrangler",
-      "d1",
-      "migrations",
-      "apply",
-      "FLARE_LOBBY_DB",
-      "--local",
-      "--config",
-      "wrangler.jsonc",
-    ],
-    {
-      cwd: consumer,
-      timeout: TIMEOUTS.d1Ms,
-      env: { WRANGLER_SEND_METRICS: "false" },
-    },
-  );
-  const historyOutput = runSync(
-    pnpm,
-    [
-      "exec",
-      "wrangler",
-      "d1",
-      "execute",
-      "FLARE_LOBBY_DB",
-      "--local",
-      "--config",
-      "wrangler.jsonc",
-      "--command",
-      "SELECT name FROM d1_migrations ORDER BY id",
-      "--json",
-    ],
-    {
-      cwd: consumer,
-      timeout: TIMEOUTS.d1Ms,
-      env: { WRANGLER_SEND_METRICS: "false" },
-    },
+  const config = join(consumer, "wrangler.jsonc");
+  function runD1(configFile, state, sql) {
+    return runSync(
+      pnpm,
+      [
+        "exec",
+        "wrangler",
+        "d1",
+        ...(sql ? ["execute"] : ["migrations", "apply"]),
+        "FLARE_LOBBY_DB",
+        "--local",
+        ...(state ? ["--persist-to", state] : []),
+        "--config",
+        configFile,
+        ...(sql ? ["--command", sql, "--json"] : []),
+      ],
+      {
+        cwd: consumer,
+        timeout: TIMEOUTS.d1Ms,
+        env: { WRANGLER_SEND_METRICS: "false" },
+      },
+    );
+  }
+  runD1(config);
+  const historyOutput = runD1(
+    config,
+    undefined,
+    "SELECT name FROM d1_migrations ORDER BY id",
   );
   const history = JSON.stringify(historyOutput);
   for (const expected of [
@@ -700,94 +689,18 @@ function stageMigrations(consumer) {
   writeFileSync(legacyConfig, baseConfig, "utf8");
   const legacyState = join(consumerRoot, "legacy-state");
   mkdirSync(legacyState, { recursive: true });
-  runSync(
-    pnpm,
-    [
-      "exec",
-      "wrangler",
-      "d1",
-      "migrations",
-      "apply",
-      "FLARE_LOBBY_DB",
-      "--local",
-      "--persist-to",
-      legacyState,
-      "--config",
-      legacyConfig,
-    ],
-    {
-      cwd: consumer,
-      timeout: TIMEOUTS.d1Ms,
-      env: { WRANGLER_SEND_METRICS: "false" },
-    },
-  );
-  runSync(
-    pnpm,
-    [
-      "exec",
-      "wrangler",
-      "d1",
-      "execute",
-      "FLARE_LOBBY_DB",
-      "--local",
-      "--persist-to",
-      legacyState,
-      "--config",
-      legacyConfig,
-      "--command",
-      "INSERT INTO flarelobby_rating_seasons (game_id, season_id, pool_id, initial_rating, k_factor, created_at, updated_at) VALUES ('game-85', 'season-85', 'pool-85', 1500, 32, 1, 1)",
-      "--json",
-    ],
-    {
-      cwd: consumer,
-      timeout: TIMEOUTS.d1Ms,
-      env: { WRANGLER_SEND_METRICS: "false" },
-    },
+  runD1(legacyConfig, legacyState);
+  runD1(
+    legacyConfig,
+    legacyState,
+    "INSERT INTO flarelobby_rating_seasons (game_id, season_id, pool_id, initial_rating, k_factor, created_at, updated_at) VALUES ('game-85', 'season-85', 'pool-85', 1500, 32, 1, 1)",
   );
   // 配布 Migration で更新する。
-  runSync(
-    pnpm,
-    [
-      "exec",
-      "wrangler",
-      "d1",
-      "migrations",
-      "apply",
-      "FLARE_LOBBY_DB",
-      "--local",
-      "--persist-to",
-      legacyState,
-      "--config",
-      join(consumer, "wrangler.jsonc"),
-    ],
-    {
-      cwd: consumer,
-      timeout: TIMEOUTS.d1Ms,
-      env: { WRANGLER_SEND_METRICS: "false" },
-    },
-  );
-  const preserved = runSync(
-    pnpm,
-    [
-      "exec",
-      "wrangler",
-      "d1",
-      "execute",
-      "FLARE_LOBBY_DB",
-      "--local",
-      "--persist-to",
-      legacyState,
-      "--config",
-      join(consumer, "wrangler.jsonc"),
-      "--command",
-      "SELECT COUNT(*) AS count FROM flarelobby_rating_seasons WHERE game_id = 'game-85'",
-      "--json",
-    ],
-    {
-      cwd: consumer,
-      timeout: TIMEOUTS.d1Ms,
-      env: { WRANGLER_SEND_METRICS: "false" },
-    },
+  runD1(config, legacyState);
+  const preserved = runD1(
+    config,
+    legacyState,
+    "SELECT COUNT(*) AS count FROM flarelobby_rating_seasons WHERE game_id = 'game-85'",
   );
   if (!preserved.includes('"count":1') && !preserved.includes('"count": 1')) {
     fail(

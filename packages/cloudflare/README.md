@@ -26,7 +26,7 @@ npm 利用者向け手順を参照してください。本体リポジトリの 
 [Standalone テンプレート](https://github.com/katsu996/FlareLobby/blob/main/templates/standalone/README.md)
 です。ローカルサンプルの簡易認証を本番へ流用せず、利用者側の認証
 サービスを `authenticate` Hook へ接続し、`authorization` Hook で操作可否を
-判定してください。未接続の初期状態は保護 API を拒否します。標準 Gateway の
+判定してください。ホスト操作には接続・再接続時の `authorizeHostOperation` による許可と、操作時点のホスト本人確認が必要です。未接続の初期状態は保護 API を拒否します。標準 Gateway の
 ヘルスチェックは `GET /` であり、`/health` はローカルデモ独自です。
 
 公開 package には本体用の D1 Migration（`0001`、`0002`、`0004`、`0005`）が

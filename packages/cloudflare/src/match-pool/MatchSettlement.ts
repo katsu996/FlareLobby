@@ -1,5 +1,6 @@
 import {
   FlareLobbyError,
+  averageMemberRating,
   getMatchmakingSearchWidth,
   isFlareLobbyErrorCode,
 } from "@flarelobby/core";
@@ -29,6 +30,7 @@ import type {
 import {
   DEFAULT_MATCHMAKING_MATCH_RETRY_DELAY_MS,
   parseSearchPolicy,
+  parseTicketMembers,
   parseStoredRoomInitialization,
   normalizeMatchIntentIdentifier,
   normalizePositiveSafeInteger,
@@ -195,7 +197,13 @@ export class MatchSettlement {
       ? Math.max(0, matchedAtMs - secondQueuedAtMs)
       : 0;
     const waitTimeMs = Math.max(firstWaitTimeMs, secondWaitTimeMs);
-    const ratingDifference = Math.abs(first.ratingValue - second.ratingValue);
+    const searchRating = (row: TicketRow) =>
+      row.membersJson === null
+        ? row.ratingValue
+        : averageMemberRating(parseTicketMembers(row.membersJson));
+    const ratingDifference = Math.abs(
+      searchRating(first) - searchRating(second),
+    );
     const searchWidth = Math.max(
       getMatchmakingSearchWidth(searchPolicy, firstWaitTimeMs),
       getMatchmakingSearchWidth(searchPolicy, secondWaitTimeMs),

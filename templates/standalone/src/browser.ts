@@ -175,7 +175,11 @@ async function joinQueue(): Promise<void> {
     void ticket
       .waitForMatch()
       .then((room) => {
-        if (activeTicket !== ticket) return;
+        if (activeTicket !== ticket) {
+          if (!room.closed)
+            void room.leave().catch((error: unknown) => log(toMessage(error)));
+          return;
+        }
         activeTicket = undefined;
         activeRoom = room;
         log(`対戦成立: ${room.snapshot.room.id}`);

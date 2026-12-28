@@ -902,7 +902,6 @@ class RoomImpl<
 
     if (!this.reconnectingState) {
       this.reconnectingState = true;
-      this.reconnectAttempt = 0;
       this.setStatus("reconnecting");
       if (this.closedState) return;
     }
@@ -964,7 +963,6 @@ class RoomImpl<
       }
 
       this.reconnectingState = false;
-      this.reconnectAttempt = 0;
       this.setStatus("connected");
     } catch (error) {
       const normalized = normalizeClientError(error);
@@ -994,10 +992,6 @@ class RoomImpl<
         return;
       }
 
-      if (parsed.resumeToken !== undefined) {
-        this.resumeTokenState = parsed.resumeToken;
-      }
-
       const revisionStatus = classifyEventRevision(
         this.snapshotState.revision,
         event.revision,
@@ -1012,6 +1006,9 @@ class RoomImpl<
         return;
       }
 
+      if (parsed.resumeToken !== undefined)
+        this.resumeTokenState = parsed.resumeToken;
+      if (complete || revisionStatus === "next") this.reconnectAttempt = 0;
       if (revisionStatus === "next" || revisionStatus === "gap") {
         this.replaceSnapshot(parsed.snapshot);
       }
@@ -1071,14 +1068,7 @@ class RoomImpl<
   }
 
   private requestResync(): void {
-    /* v8 ignore next -- 切断中は接続が受信しないため、再接続待ちの再同期要求は起きない防御です。 */
-    if (this.closedState || this.reconnectingState) {
-      return;
-    }
-
-    this.reconnectingState = true;
-    this.reconnectAttempt = 0;
-    this.setStatus("reconnecting");
+    if (this.closedState || this.connection.closed) return;
     this.closeRequestedForReconnect = this.connection;
     this.connection.close(1000, "room resync");
   }

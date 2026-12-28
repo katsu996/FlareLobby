@@ -12,6 +12,10 @@ import type {
   RoomSnapshot,
 } from "@flarelobby/core";
 
+import {
+  parseTicketEnvelope,
+  parseTicketEventPayload,
+} from "../src/ticket-response.js";
 import { FakeWebSocket, webSocket } from "./fixtures/fake-websocket.js";
 
 const pool: MatchmakingPool = {
@@ -158,6 +162,29 @@ describe("@flarelobby/client matchmaking", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it.each([
+    { result: undefined },
+    { matchedAt: undefined },
+    { result: {} },
+    { status: "reserved" },
+    { status: "cancelled" },
+    { status: "expired" },
+  ])(
+    "終端・予約の必須値が欠けた応答 %j を HTTP とイベント両方で拒否する",
+    (override) => {
+      const ticket = { ...matchedTicket(), ...override };
+      expect(() => parseTicketEnvelope({ ticket })).toThrowError(
+        expect.objectContaining({ code: "CONNECTION_FAILED" }),
+      );
+      expect(
+        parseTicketEventPayload({
+          ...JSON.parse(event(matchedTicket(), 1)).payload,
+          ticket,
+        }),
+      ).toBeNull();
+    },
+  );
 
   it("購読開始前に届いた取消を connected で上書きしない", async () => {
     FakeWebSocket.autoOpen = false;
@@ -398,6 +425,34 @@ describe("@flarelobby/client matchmaking", () => {
     controller.abort();
     await expect(result).rejects.toMatchObject({ code: "CANCELLED" });
     expect(FakeWebSocket.instances[0]?.readyState).toBe(3);
+    client.dispose();
+  });
+
+  it("最後の待機者の中止でだけ開通待ちを閉じ、直後の再試行は独立する", async () => {
+    const { fetch, state } = createFetch();
+    state.ticket = matchedTicket();
+    FakeWebSocket.autoOpen = false;
+    const client = createFlareLobbyClient({
+      endpoint: "https://example.test",
+      getAccessToken: () => "token",
+      fetch,
+      webSocket,
+    });
+    const ticket = await client.joinMatchmaking(pool);
+    const first = new AbortController();
+    const last = new AbortController();
+    const a = ticket.waitForMatch({ signal: first.signal });
+    const b = ticket.waitForMatch({ signal: last.signal });
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    first.abort();
+    await expect(a).rejects.toMatchObject({ code: "CANCELLED" });
+    expect(FakeWebSocket.instances[0]?.readyState).toBe(0);
+    last.abort();
+    FakeWebSocket.autoOpen = true;
+    const retry = ticket.waitForMatch();
+    await expect(b).rejects.toMatchObject({ code: "CANCELLED" });
+    expect(FakeWebSocket.instances[0]?.readyState).toBe(3);
+    await expect(retry).resolves.toMatchObject({ role: "player" });
     client.dispose();
   });
 
@@ -1436,6 +1491,13 @@ describe("@flarelobby/client matchmaking", () => {
     state.ticket = {
       ...waitingTicket(),
       status: "reserved",
+      reservedAt: "2026-08-11T00:00:05.000Z",
+      candidate: {
+        id: "candidate-1",
+        pool,
+        ticketIds: ["ticket-1", "ticket-2"],
+        createdAt: "2026-08-11T00:00:05.000Z",
+      },
     } as CoreMatchmakingTicket;
     const snapshot = await ticket.refresh();
 

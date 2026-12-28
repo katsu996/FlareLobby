@@ -628,7 +628,6 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
       )
     )
       return;
-    this.reconnect.reset();
     this.setConnectionStatus("connected");
   }
 
@@ -653,6 +652,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     // 各イベントが完全な Snapshot を運ぶため、履歴に数値の飛びがあっても
     // 最新 Snapshot へ一括で前進できます。
     this.lastSequence = parsed.sequence;
+    this.reconnect.progress();
     if (
       parsed.snapshot.revision === this.revision ||
       !this.applySnapshot(parsed.snapshot)
