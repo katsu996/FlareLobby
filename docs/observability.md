@@ -34,12 +34,7 @@ Gateway はクライアントの相関 ID を信頼せず、入口で新しい I
 
 `FLARE_LOBBY_ANALYTICS` は任意 Binding です。Binding がない場合、ログだけを出力し、Analytics Engine の書込みは無効になります。Binding があっても `writeDataPoint()` の失敗は主要処理へ伝播しません。
 
-各データ点の `indexes` は次の順序です。
-
-1. `flarelobby.v1`
-2. メトリクス名
-3. 操作名
-4. 操作結果
+Analytics Engine の上限に合わせ、`indexes` は `flarelobby.v1` の 1 件だけです。メトリクス名、操作名、操作結果はそれぞれ `blobs[1]`、`blobs[2]`、`blobs[3]` に格納します。
 
 `doubles[0]` が測定値、`blobs[0]` は相関 ID と安全な属性を含む JSON です。次のメトリクスを記録します。
 
