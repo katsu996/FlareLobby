@@ -389,20 +389,22 @@ describe("Match Pool Durable Object", () => {
   });
 
   it("期限切れを Alarm ごとに64件ずつ処理し、イベント時点の残数を保存する", async () => {
-    const { stub } = await createInitializedPool();
-    for (let i = 0; i < 65; i++) {
-      const principal = await createGatewayPrincipal(crypto.randomUUID());
-      await stub.createTicket(
-        createTicketOptions(principal, {
-          rating: 1000 + i * 1000,
-          expiresAt: Date.now() + 300000,
-        }),
-      );
-    }
+    const { stub, pool } = await createInitializedPool();
     await runInDurableObject(stub, async (instance, state) => {
-      state.storage.sql.exec(
-        "UPDATE flarelobby_matchmaking_tickets SET expires_at_ms=0",
-      );
+      const now = new Date().toISOString();
+      for (let i = 0; i < 65; i++) {
+        state.storage.sql.exec(
+          `INSERT INTO flarelobby_matchmaking_tickets
+          (ticket_id,pool_id,player_id,rating_value,created_at,queued_at,region,input_method,search_attributes_json,status,expires_at_ms)
+          VALUES (?,?,?,1500,?,?,?,'keyboard_mouse','{}','waiting',0)`,
+          `ticket-${i}`,
+          pool.id,
+          `player-${i}`,
+          now,
+          now,
+          pool.region,
+        );
+      }
       await instance.alarm();
       expect((await instance.getSnapshot())?.waitingCount).toBe(1);
       expect(await instance.getNextAlarm()).not.toBeNull();

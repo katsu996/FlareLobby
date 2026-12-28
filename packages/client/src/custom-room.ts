@@ -785,7 +785,7 @@ class RoomImpl<
       return leave(token);
     });
 
-    if (!isRecord(result) || !isRoomSnapshot<TApp>(result["snapshot"])) {
+    if (!isRecord(result)) {
       throw new FlareLobbyError("CONNECTION_FAILED");
     }
 
@@ -843,10 +843,6 @@ class RoomImpl<
     options: RoomOperationOptions,
   ): Promise<RoomSnapshot<TApp>> {
     const result = await this.sendCommand(command, payload, options);
-    if (!isRoomSnapshot<TApp>(result)) {
-      throw new FlareLobbyError("CONNECTION_FAILED");
-    }
-
     return this.replaceSnapshot(result);
   }
 
@@ -911,6 +907,7 @@ class RoomImpl<
       this.reconnectingState = true;
       this.reconnectAttempt = 0;
       this.setStatus("reconnecting");
+      if (this.closedState) return;
     }
 
     if (this.reconnectTimer !== undefined) {

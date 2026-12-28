@@ -494,6 +494,7 @@ class MatchmakingTicketImpl<
   private searchWidthState: number;
   private inlineConnection: MatchRoomConnection<TApp> | undefined;
   private roomPromise: Promise<PlayerRoom<TApp>> | undefined;
+  private roomAbort?: AbortController;
   private cancelPromise: Promise<MatchmakingTicketSnapshot<TApp>> | undefined;
   private stopped = false;
   private terminalProgressStatus: MatchmakingTicketStatus | undefined;
@@ -737,6 +738,7 @@ class MatchmakingTicketImpl<
     }
 
     this.stopped = true;
+    this.roomAbort?.abort();
     this.reconnect.cancel();
     this.stopConnection();
     this.rejectWaiters(new FlareLobbyError("CANCELLED"));
@@ -952,7 +954,7 @@ class MatchmakingTicketImpl<
     }
   }
 
-  private ensureMatchRoom(signal?: AbortSignal): Promise<PlayerRoom<TApp>> {
+  private ensureMatchRoom(): Promise<PlayerRoom<TApp>> {
     if (this.roomPromise !== undefined) {
       return this.roomPromise;
     }
@@ -962,6 +964,9 @@ class MatchmakingTicketImpl<
       return Promise.reject(new FlareLobbyError("CONFLICT"));
     }
 
+    // 開通までの通信は Ticket が所有し、開通した Room は独立して存続する。
+    this.roomAbort = new AbortController();
+    const { signal } = this.roomAbort;
     this.roomPromise = this.loadMatchRoomConnection(signal)
       .then((connection) =>
         createRoomHandle(

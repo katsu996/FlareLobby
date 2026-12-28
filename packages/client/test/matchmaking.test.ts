@@ -326,6 +326,25 @@ describe("@flarelobby/client matchmaking", () => {
     ).toHaveLength(0);
   });
 
+  it("findMatch の中止で成立後に開通待ちの Room ソケットを閉じる", async () => {
+    const { fetch, state } = createFetch();
+    state.ticket = matchedTicket();
+    FakeWebSocket.autoOpen = false;
+    const client = createFlareLobbyClient({
+      endpoint: "https://example.test",
+      getAccessToken: () => "token",
+      fetch,
+      webSocket,
+    });
+    const controller = new AbortController();
+    const result = client.findMatch(pool, { signal: controller.signal });
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ code: "CANCELLED" });
+    expect(FakeWebSocket.instances[0]?.readyState).toBe(3);
+    client.dispose();
+  });
+
   it("成立後の Room 接続待ちも client.dispose で CANCELLED にする", async () => {
     let resolveConnection!: (response: Response) => void;
     const connectionResponse = new Promise<Response>((resolve) => {
@@ -1642,6 +1661,7 @@ describe("@flarelobby/client matchmaking", () => {
   });
 
   it("切断後の refresh で終端すると保留中の再接続を取り消す", async () => {
+    vi.useFakeTimers();
     const { fetch, state } = createFetch();
     const client = createFlareLobbyClient({
       endpoint: "https://example.test",
@@ -1662,7 +1682,7 @@ describe("@flarelobby/client matchmaking", () => {
     FakeWebSocket.instances[0]?.drop();
     state.ticket = matchedTicket();
     const snapshot = await ticket.refresh();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await vi.advanceTimersByTimeAsync(10);
 
     expect(snapshot.status).toBe("matched");
     expect(FakeWebSocket.instances).toHaveLength(1);

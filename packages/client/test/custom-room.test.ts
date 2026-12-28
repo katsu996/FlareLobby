@@ -754,6 +754,22 @@ describe("@flarelobby/client custom room API", () => {
     },
   );
 
+  it("再接続の通知内で dispose してもタイマーを残さない", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = createClient(async () => creationResponse());
+      const room = await client.createCustomRoom();
+      room.onStatusChange((status) => {
+        if (status === "reconnecting") client.dispose();
+      });
+      FakeWebSocket.instances[0]!.drop();
+      expect(room.closed).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("不正な再接続設定は作成・参加を送信する前に拒否する", async () => {
     const fetch = vi.fn(async () => creationResponse());
     const client = createClient(fetch);
