@@ -177,12 +177,11 @@ export async function normalizeInitialization(
   if (
     room.kind !== "match" ||
     !isNonEmptyString(room.matchId) ||
-    !isRecord(room.pool)
+    !isJsonObject(room.pool)
   ) {
     throw new FlareLobbyError("INVALID_PAYLOAD");
   }
 
-  if (!isJsonObject(room.pool)) throw new FlareLobbyError("INVALID_PAYLOAD");
   const poolJson = serializeJsonObject(normalizePool(room.pool));
 
   return {
@@ -869,14 +868,9 @@ export function normalizeTeams(
   const teamIds = new Set<string>();
 
   return values.map((value) => {
-    const team = isRecord(value) ? value : undefined;
-    const teamId = team?.["id"];
-
-    if (
-      team === undefined ||
-      !isNonEmptyString(teamId) ||
-      teamIds.has(teamId)
-    ) {
+    const id = isRecord(value) ? value["id"] : undefined;
+    const teamId = typeof id === "string" ? id.trim() : "";
+    if (!teamId || teamIds.has(teamId)) {
       throw new FlareLobbyError("INVALID_PAYLOAD", {
         message: "チームの識別子は一意な空でない文字列で指定してください。",
       });

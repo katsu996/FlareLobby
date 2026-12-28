@@ -15,11 +15,11 @@ import {
   isNonEmptyString,
 } from "./RoomInput.js";
 import { isJsonObject } from "../json.js";
-import { RoomPersistence } from "./RoomPersistence.js";
+import type { RoomPersistence } from "./RoomPersistence.js";
 import { deleteRoomState } from "./RoomSchema.js";
-import { RoomIndexSync } from "./RoomIndexSync.js";
-
+import type { RoomIndexSync } from "./RoomIndexSync.js";
 import type { RoomMembership } from "./RoomMembership.js";
+
 export async function processRoomAlarm(
   storage: DurableObjectStorage,
   database: D1Database,

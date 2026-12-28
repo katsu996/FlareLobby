@@ -271,7 +271,8 @@ export function getNextMatchmakingSearchAt(
     // 待機開始時の stage はチケット追加処理で直ちに探索するため、
     // ここでは未来の切り替え時刻だけを返します。
     if (stage.afterMs > 0 && next > nowMs) {
-      return normalizeSafeTimestamp(next, "nextSearchAt");
+      // Date の上限より先の段階には、どの有効なチケットも到達しない。
+      return isSafeTimestamp(next) ? next : null;
     }
   }
 

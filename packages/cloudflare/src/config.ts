@@ -9,6 +9,7 @@ import type {
 } from "@flarelobby/core";
 import {
   FlareLobbyError,
+  isSafeTimestamp,
   normalizeMatchmakingSearchPolicy,
 } from "@flarelobby/core";
 import type { ProtocolResult } from "@flarelobby/core";
@@ -281,6 +282,7 @@ export function createGatewayWorker<
 ): FlareLobbyGatewayWorker<TEnv> {
   return createGatewayHandler(normalizeConfiguration(configuration), options);
 }
+
 /**
  * 認証済み主体ごとの分散した利用制限を消費します。
  *
@@ -518,45 +520,26 @@ function assertCustomRoomConfiguration<TApp extends AnyFlareLobbyApp>(
     );
   }
 
-  if (
-    configuration.finishedRoomRetentionMs !== undefined &&
-    (!Number.isSafeInteger(configuration.finishedRoomRetentionMs) ||
-      configuration.finishedRoomRetentionMs < 0)
-  ) {
-    throw new FlareLobbyConfigurationError(
-      "INVALID_CUSTOM_ROOM_CONFIGURATION",
-      "customRooms.finishedRoomRetentionMs は 0 以上の整数で指定してください。",
-    );
-  }
-
-  if (
-    configuration.resumeTokenTtlMs !== undefined &&
-    !isPositiveInteger(configuration.resumeTokenTtlMs)
-  ) {
-    throw new FlareLobbyConfigurationError(
-      "INVALID_CUSTOM_ROOM_CONFIGURATION",
-      "customRooms.resumeTokenTtlMs は 1 以上の整数で指定してください。",
-    );
-  }
-
-  if (
-    configuration.joinTokenTtlMs !== undefined &&
-    !isPositiveInteger(configuration.joinTokenTtlMs)
-  ) {
-    throw new FlareLobbyConfigurationError(
-      "INVALID_CUSTOM_ROOM_CONFIGURATION",
-      "customRooms.joinTokenTtlMs は 1 以上の整数で指定してください。",
-    );
-  }
-
-  if (
-    configuration.disconnectGracePeriodMs !== undefined &&
-    !isNonNegativeInteger(configuration.disconnectGracePeriodMs)
-  ) {
-    throw new FlareLobbyConfigurationError(
-      "INVALID_CUSTOM_ROOM_CONFIGURATION",
-      "customRooms.disconnectGracePeriodMs は 0 以上の整数で指定してください。",
-    );
+  const now = Date.now();
+  for (const [field, min] of [
+    ["finishedRoomRetentionMs", 0],
+    ["resumeTokenTtlMs", 1],
+    ["joinTokenTtlMs", 1],
+    ["disconnectGracePeriodMs", 0],
+    ["processedCommandRetentionMs", 1],
+  ] as const) {
+    const duration = configuration[field];
+    if (
+      duration !== undefined &&
+      (!isNonNegativeInteger(duration) ||
+        duration < min ||
+        !isSafeTimestamp(now + duration))
+    ) {
+      throw new FlareLobbyConfigurationError(
+        "INVALID_CUSTOM_ROOM_CONFIGURATION",
+        `customRooms.${field} は ${min} 以上で期限が日時の範囲に収まる整数で指定してください。`,
+      );
+    }
   }
 
   if (
@@ -566,16 +549,6 @@ function assertCustomRoomConfiguration<TApp extends AnyFlareLobbyApp>(
     throw new FlareLobbyConfigurationError(
       "INVALID_CUSTOM_ROOM_CONFIGURATION",
       "customRooms.eventHistoryLimit は 1 以上の整数で指定してください。",
-    );
-  }
-
-  if (
-    configuration.processedCommandRetentionMs !== undefined &&
-    !isPositiveInteger(configuration.processedCommandRetentionMs)
-  ) {
-    throw new FlareLobbyConfigurationError(
-      "INVALID_CUSTOM_ROOM_CONFIGURATION",
-      "customRooms.processedCommandRetentionMs は 1 以上の整数で指定してください。",
     );
   }
 }

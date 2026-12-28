@@ -1,4 +1,4 @@
-import { FlareLobbyError } from "@flarelobby/core";
+import { FlareLobbyError, isSafeTimestamp } from "@flarelobby/core";
 import type {
   JsonValue,
   RoomSnapshot,
@@ -34,8 +34,8 @@ import {
   parseJsonValue,
 } from "./RoomInput.js";
 import { resolveGatewayPrincipal } from "./RoomAuth.js";
-import { RoomPersistence } from "./RoomPersistence.js";
-import { RoomIndexSync } from "./RoomIndexSync.js";
+import type { RoomPersistence } from "./RoomPersistence.js";
+import type { RoomIndexSync } from "./RoomIndexSync.js";
 
 export class RoomMembership {
   constructor(
@@ -48,6 +48,7 @@ export class RoomMembership {
     ) => void,
     private readonly broadcastRoomSnapshot: (snapshot: RoomSnapshot) => void,
   ) {}
+
   public scheduleInitialConnection(
     participantId: string,
     graceMs: number,
@@ -390,10 +391,7 @@ export class RoomMembership {
     const effectiveDisconnectedAtMs = Date.parse(effectiveDisconnectedAt);
     const dueAt = effectiveDisconnectedAtMs + room.disconnectGracePeriodMs;
 
-    if (
-      !Number.isFinite(effectiveDisconnectedAtMs) ||
-      !Number.isSafeInteger(dueAt)
-    ) {
+    if (!isSafeTimestamp(dueAt)) {
       return "noop";
     }
 

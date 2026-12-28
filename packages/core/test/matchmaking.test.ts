@@ -58,6 +58,7 @@ it("Date の上限を超えた安全整数と負数を時刻に使わない", ()
   const max = 8_640_000_000_000_000;
   expect(isSafeTimestamp(max)).toBe(true);
   expect(isSafeTimestamp(max + 1)).toBe(false);
+  expect(getNextMatchmakingSearchAt(undefined, max - 1, max)).toBeNull();
   expect(isSafeTimestamp(-1)).toBe(false);
   expect(() => selectMatchCandidates([], { now: max + 1 })).toThrow(RangeError);
 });
