@@ -200,7 +200,6 @@ async function createCustomRoom(): Promise<void> {
     const name =
       element<HTMLInputElement>("custom-name").value.trim() ||
       "じゃんけんルーム";
-    if (!(await leaveRoom(false))) return;
     const room = await current.createCustomRoom({
       requestId: createRequestId("custom-create"),
       name,
@@ -209,7 +208,7 @@ async function createCustomRoom(): Promise<void> {
       maxPlayers: 2,
       settings: { map: "forest" },
     });
-    await openRoom(room, "custom");
+    if (!(await openRoom(room, "custom"))) return;
     setNotice(
       "ルームを作成しました。招待コードをもう1つのブラウザへ共有してください。",
       "success",
@@ -224,13 +223,12 @@ async function joinCustomRoom(): Promise<void> {
   const input = element<HTMLInputElement>("custom-code-input");
   const code = input.value.trim().toUpperCase();
   try {
-    if (!(await leaveRoom(false))) return;
     const room = await current.joinCustomRoom({
       requestId: createRequestId("custom-join"),
       invitationCode: code,
       role: "player",
     });
-    await openRoom(room, "custom");
+    if (!(await openRoom(room, "custom"))) return;
     setNotice(
       "招待ルームへ参加しました。準備ボタンを押してください。",
       "success",
@@ -267,7 +265,7 @@ async function joinRankedQueue(): Promise<void> {
     stopProgress();
     activeTicket = undefined;
     rankedCancel.classList.add("hidden");
-    await openRoom(room, "ranked");
+    if (!(await openRoom(room, "ranked"))) return;
     setNotice("対戦Roomへ接続しました。手を選んでください。", "success");
   } catch (error) {
     activeTicket = undefined;
@@ -302,7 +300,11 @@ async function cancelRankedQueue(): Promise<void> {
 async function openRoom(
   room: Room<DemoApp>,
   mode: "custom" | "ranked",
-): Promise<void> {
+): Promise<boolean> {
+  if (activeRoom && !(await leaveRoom(false))) {
+    await room.leave({ requestId: createRequestId("leave") });
+    return false;
+  }
   activeRoom = room;
   activeMode = mode;
   roomUnsubscribers = [];
@@ -345,6 +347,7 @@ async function openRoom(
       startRankedPolling(matchRoom.matchId);
     }
   }
+  return true;
 }
 
 function renderRoom(snapshot: RoomSnapshot<DemoApp>): void {

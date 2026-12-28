@@ -292,11 +292,27 @@ describe("ローカルデモの失敗・取消フロー", () => {
     expect(element("custom-room-info").classList.contains("hidden")).toBe(true);
   });
 
+  it("切替元を退出できないときは切替先だけを退出する", async () => {
+    await boot();
+    element("player-input").value = "alice";
+    await element("login-form").fire("submit");
+    await element("custom-create-form").fire("submit");
+    const next = createRoom("custom");
+    client.joinCustomRoom.mockResolvedValueOnce(next);
+    customRoom.leave.mockRejectedValueOnce(new Error("退出失敗"));
+    await element("custom-join-form").fire("submit");
+    await vi.waitFor(() => expect(next.leave).toHaveBeenCalledOnce());
+    expect(element("notice").textContent).toContain("退出失敗");
+    await element("custom-leave").fire("click");
+    expect(customRoom.leave).toHaveBeenCalledTimes(2);
+  });
+
   it("カスタムルーム参加失敗を表示する", async () => {
     await boot();
     element("player-input").value = "alice";
     await element("login-form").fire("submit");
     await element("show-custom").fire("click");
+    await element("custom-create-form").fire("submit");
     element("custom-code-input").value = "invite-1";
     client.joinCustomRoom.mockRejectedValueOnce(
       new Error("参加に失敗しました"),
@@ -304,6 +320,7 @@ describe("ローカルデモの失敗・取消フロー", () => {
     await element("custom-join-form").fire("submit");
     expect(element("notice").className).toContain("danger");
     expect(element("notice").textContent).toContain("参加に失敗しました");
+    expect(customRoom.leave).not.toHaveBeenCalled();
   });
 
   it("ランクマッチのキュー取消と送信失敗を安全に処理する", async () => {
