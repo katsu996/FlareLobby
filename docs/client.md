@@ -251,7 +251,8 @@ unsubscribe();
 
 `ticket.cancel()` はサーバーのキャンセル応答を受け取ってから状態を更新し、同じ
 要求の再呼び出しは同じ終端状態へ収束します。待機を中止する場合は
-`AbortSignal` とサーバー側キャンセルを連動できます。
+`AbortSignal` とサーバー側キャンセルを連動できます。同じ Ticket の待機者が複数いる場合、
+最後の待機者が中止したときだけ、作成中・待機中の Ticket を取り消します。
 
 ```ts
 const controller = new AbortController();
@@ -269,11 +270,14 @@ await waiting; // 中止時は CANCELLED
 時点で、Client SDK は対戦 Room の参加トークンで WebSocket 接続し、初期スナップ
 ショットを同期してから返します。チケットイベントの一時切断時は最後に受信した
 イベント番号から履歴を再取得して再接続するため、既存チケットの状態を引き継げます。
+再接続できない場合や試行上限に達した場合、待機は接続エラーで終了します。
+サーバー側の Ticket は自動で取り消されません。手元に Ticket があれば `ticket.refresh()` で
+状態を確認し、購読を再開するには `client.getMatchmakingTicket(poolId, ticketId)` を使います。
 
 `client.dispose()` と別名の `client.destroy()` はローカル終了です。保有中のマッチング
 Ticket、`waitForMatch()` の待機、イベント購読、再接続タイマー、WebSocket を解放し、
-待機中の Promise は `CANCELLED` で終了します。サーバー上の Ticket や、利用者へ渡された
-対戦 Room は変更しません。サーバー上の Ticket も取り消す場合は、ローカル終了の前に
+待機中の Promise は `CANCELLED` で終了します。Room ハンドルも切断されますが、
+サーバー上の Ticket の取り消しや Room からの明示的な退出は行いません。サーバー上の Ticket も取り消す場合は、ローカル終了の前に
 既存の `ticket.cancel()` を呼び出してください。
 
 ## パーティー

@@ -11,19 +11,19 @@
 
 ## 操作一覧
 
-| 操作         | HTTP                                                                           | SDK                                     | 権限             |
-| ------------ | ------------------------------------------------------------------------------ | --------------------------------------- | ---------------- |
-| 作成         | `POST /v1/parties`（`requestId` 必須、`maxPartySize?`）→ `201`                 | `client.createParty()`                  | 誰でも新規作成可 |
-| 招待         | `POST /v1/parties/{partyId}/invites`（`requestId`・`playerId` 必須、`ttlMs?`） | `party.invite(playerId)`                | リーダーのみ     |
-| 受諾         | `POST /v1/parties/{partyId}/members`（`requestId`・`token` 必須）              | `client.joinParty({ partyId, token })`  | 招待された本人   |
-| 取得         | `GET /v1/parties/{partyId}`                                                    | `client.getParty()` / `party.refresh()` | メンバーのみ     |
-| 退出         | `POST /v1/parties/{partyId}/leave`（`requestId?`）→ `{ dissolved }`            | `party.leave()`                         | 本人のみ         |
-| 移譲         | `POST /v1/parties/{partyId}/transfer-leadership`（`playerId` 必須）            | `party.transferLeadership(playerId)`    | リーダーのみ     |
-| 解散         | `POST /v1/parties/{partyId}/dissolve`（`requestId?`）                          | `party.dissolve()`                      | リーダーのみ     |
-| イベント取得 | `GET /v1/parties/{partyId}/events`                                             | 自動接続                                | メンバーのみ     |
-| イベント購読 | `GET /v1/parties/{partyId}/events/ws`（WebSocket）                             | `party.on("update", ...)`               | メンバーのみ     |
-| キュー投入   | マッチングチケット作成に `partyId` を指定                                      | `party.joinRankedQueue(pool)`           | リーダーのみ     |
-| キュー取消   | チケット取消                                                                   | `party.cancelQueue()`                   | リーダーのみ     |
+| 操作         | HTTP                                                                             | SDK                                     | 権限             |
+| ------------ | -------------------------------------------------------------------------------- | --------------------------------------- | ---------------- |
+| 作成         | `POST /v1/parties`（`requestId` 必須、`maxPartySize?`）→ `201`                   | `client.createParty()`                  | 誰でも新規作成可 |
+| 招待         | `POST /v1/parties/{partyId}/invites`（`requestId`・`playerId` 必須、`ttlMs?`）   | `party.invite(playerId)`                | リーダーのみ     |
+| 受諾         | `POST /v1/parties/{partyId}/members`（`requestId`・`token` 必須）                | `client.joinParty({ partyId, token })`  | 招待された本人   |
+| 取得         | `GET /v1/parties/{partyId}`                                                      | `client.getParty()` / `party.refresh()` | メンバーのみ     |
+| 退出         | `POST /v1/parties/{partyId}/leave`（`requestId?`）→ `{ dissolved }`              | `party.leave()`                         | 本人のみ         |
+| 移譲         | `POST /v1/parties/{partyId}/transfer-leadership`（`requestId`・`playerId` 必須） | `party.transferLeadership(playerId)`    | リーダーのみ     |
+| 解散         | `POST /v1/parties/{partyId}/dissolve`（`requestId?`）                            | `party.dissolve()`                      | リーダーのみ     |
+| イベント取得 | `GET /v1/parties/{partyId}/events`                                               | 自動接続                                | メンバーのみ     |
+| イベント購読 | `GET /v1/parties/{partyId}/events/ws`（WebSocket）                               | `party.on("update", ...)`               | メンバーのみ     |
+| キュー投入   | マッチングチケット作成に `partyId` を指定                                        | `party.joinRankedQueue(pool)`           | リーダーのみ     |
+| キュー取消   | チケット取消                                                                     | `party.cancelQueue()`                   | リーダーのみ     |
 
 ## 招待の仕組み
 
