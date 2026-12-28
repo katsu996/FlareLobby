@@ -235,7 +235,14 @@ export function parseSearchPolicy(
   value: string,
 ): NormalizedMatchmakingSearchPolicy {
   try {
-    return normalizeMatchmakingSearchPolicy(JSON.parse(value));
+    const policy: unknown = JSON.parse(value);
+    // 旧版が保存できた上限 1 は、成立可能な最小値で読み出す。
+    if (isRecord(policy) && policy["maxTicketsPerSearch"] === 1)
+      return normalizeMatchmakingSearchPolicy({
+        ...policy,
+        maxTicketsPerSearch: 2,
+      });
+    return normalizeMatchmakingSearchPolicy(policy);
   } catch (error) {
     if (error instanceof FlareLobbyError) {
       throw error;

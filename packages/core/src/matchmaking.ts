@@ -163,6 +163,8 @@ export function normalizeMatchmakingSearchPolicy(
     "maxTicketsPerSearch",
     DEFAULT_MATCHMAKING_MAX_TICKETS_PER_SEARCH,
   );
+  if (maxTicketsPerSearch < 2)
+    throw new RangeError("maxTicketsPerSearch は 2 以上で指定してください。");
   const maxCandidatesPerSearch = readAliasedPositiveSafeInteger(
     input["maxCandidatesPerSearch"],
     input["maxSearchCandidates"],

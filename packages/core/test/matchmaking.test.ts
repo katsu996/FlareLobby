@@ -383,6 +383,15 @@ describe("パーティーチケットの候補探索", () => {
 });
 
 describe("検索ポリシーの正規化", () => {
+  it("チケットを2件比較できない探索上限を拒否する", () => {
+    expect(() =>
+      normalizeMatchmakingSearchPolicy({ maxTicketsPerSearch: 1 }),
+    ).toThrow(RangeError);
+    expect(() =>
+      normalizeMatchmakingSearchPolicy({ maxSearchTickets: 1 }),
+    ).toThrow(RangeError);
+  });
+
   it("オブジェクト以外の入力は TypeError", () => {
     expect(() => normalizeMatchmakingSearchPolicy("fast")).toThrow(TypeError);
     expect(() => normalizeMatchmakingSearchPolicy(null)).toThrow(TypeError);

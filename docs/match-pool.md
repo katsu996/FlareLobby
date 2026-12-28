@@ -48,7 +48,7 @@ await pool.initialize({
       { afterMs: 45_000, maxRatingDifference: 250 },
     ],
     maxRatingDifference: 250,
-    maxTicketsPerSearch: 256,
+    maxTicketsPerSearch: 256, // 最小値は 2。旧版で保存済みの 1 は 2 として読み込む。
     maxCandidatesPerSearch: 8_192,
     maxMatchesPerSearch: 32,
   },

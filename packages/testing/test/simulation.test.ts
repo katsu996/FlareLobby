@@ -219,6 +219,23 @@ describe("@flarelobby/testing の決定論的テスト補助", () => {
     expect(summary).toContain("未成立");
   });
 
+  it("探索上限に達したら次の tick や期限切れを待たず 1ms 後に再探索する", () => {
+    const input = {
+      seed: "continuation",
+      players: ["a", "b", "c", "d"].map((id) => player(id, 1500)),
+      startAt: NOW,
+      durationMs: 1000,
+      ticketTtlMs: 100,
+      searchPolicy: { maxMatchesPerSearch: 1 },
+    };
+    const coarse = simulateMatchmaking({ ...input, tickMs: 1000 });
+    expect(coarse.matches).toHaveLength(2);
+    expect(coarse.matches).toEqual(
+      simulateMatchmaking({ ...input, tickMs: 1 }).matches,
+    );
+    expect(replaySimulation(coarse.replay)).toEqual(coarse);
+  });
+
   it("未成立のみの結果は指標をハイフン表示し JSON と要約を同時に出力する", () => {
     const unmatched = simulateMatchmaking({
       seed: "no-match",
