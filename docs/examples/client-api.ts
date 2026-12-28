@@ -21,6 +21,7 @@ const host = await lobby.createCustomRoom({
   name: "型検査対象のルーム",
   visibility: "unlisted",
   joinMethod: "invitation",
+  maxSpectators: 1,
   settings: { map: "forest" },
 });
 
@@ -29,6 +30,8 @@ const stop = host.onMessage("chat", (message) => {
   console.log(text);
 });
 
+if (host.snapshot.teams.some((team) => team.id === "blue"))
+  await host.selectTeam("blue");
 await host.setReady(true);
 await host.send("chat", { text: "準備完了" });
 await lobby.request("/v1/example", { timeoutMs: 5_000 });
@@ -144,8 +147,12 @@ await timedConnection.send(
   { timeoutMs: 5_000 },
 );
 timedConnection.close();
-const spectator = await lobby.joinCustomRoom({
-  roomId: host.id,
+const room = host.snapshot.room;
+if (room.kind !== "custom" || !room.invitationCode)
+  throw new Error("招待コードなし");
+declare const spectatorClient: typeof lobby;
+const spectator = await spectatorClient.joinCustomRoom({
+  invitationCode: room.invitationCode,
   role: "spectator",
 });
 await spectator.leave();

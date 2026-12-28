@@ -1,5 +1,5 @@
 import type { RoomPersistence } from "./RoomPersistence.js";
-import { writeRoomState } from "./RoomStateMachine.js";
+import { roomRetentionDueAt, writeRoomState } from "./RoomStateMachine.js";
 import { FlareLobbyError } from "@flarelobby/core";
 import type { RoomSnapshot } from "@flarelobby/core";
 import type {
@@ -38,12 +38,7 @@ import {
   serializeJsonObject,
   parseJsonObject,
 } from "./RoomInput.js";
-import {
-  assertActiveRoom,
-  assertHost,
-  assertPlayerRole,
-  assertWaitingRoom,
-} from "./RoomAuth.js";
+import { assertHost, assertPlayerRole, assertWaitingRoom } from "./RoomAuth.js";
 
 // 実行時に補った現在時刻は再送の同一性に含めない。
 function stateOperationRequest(
@@ -425,22 +420,12 @@ export class RoomOperations {
       return existing;
     }
 
-    assertActiveRoom(actor.room);
-    const finishedAt = Date.parse(normalized.at);
-    const retentionDueAt = finishedAt + actor.room.finishedRoomRetentionMs;
-
-    if (!Number.isSafeInteger(retentionDueAt)) {
-      throw new FlareLobbyError("INVALID_PAYLOAD", {
-        message: "終了時刻と保持期間から安全な期限を計算できません。",
-      });
-    }
-
     writeRoomState(
       this.deps,
       "finished",
       normalized.at,
       actor.room.revision + 1,
-      retentionDueAt,
+      roomRetentionDueAt(actor.room),
     );
 
     const result = await this.commitOperation(request, ROOM_CLOSE_COMMAND);

@@ -151,20 +151,22 @@ export class MatchSearch {
       return false;
     }
 
+    // 再送は予約済みの経路で処理する。待機中の組に既存の成立意図は使えない。
+    if (this.store.readMatchIntentByCandidateId(candidate.id)) return false;
     const reservedAt = new Date(reservedAtMs).toISOString();
-    const candidateJson = JSON.stringify(candidate);
-
-    for (const ticketId of [firstId, secondId]) {
+    this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
         `UPDATE flarelobby_matchmaking_tickets
-         SET status = 'reserved',
-             reserved_candidate_json = ?,
-             reserved_at = ?
-         WHERE ticket_id = ? AND status = 'waiting'`,
-        candidateJson,
+         SET status = 'reserved', reserved_candidate_json = ?, reserved_at = ?
+         WHERE ticket_id IN (?, ?) AND status = 'waiting'`,
+        JSON.stringify(candidate),
         reservedAt,
-        ticketId,
+        firstId,
+        secondId,
       );
+      this.store.ensureMatchIntent(candidate, reservedAtMs);
+    });
+    for (const ticketId of candidate.ticketIds) {
       progress.waitingCount--;
       this.store.appendTicketEvent(
         ticketId,
@@ -173,8 +175,6 @@ export class MatchSearch {
         progress,
       );
     }
-
-    this.store.ensureMatchIntent(candidate, reservedAtMs);
 
     return true;
   }

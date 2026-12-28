@@ -1,4 +1,4 @@
-import { FlareLobbyError } from "@flarelobby/core";
+import { FlareLobbyError, isSafeTimestamp } from "@flarelobby/core";
 import type { RoomSnapshot, RoomStatus, Timestamp } from "@flarelobby/core";
 import type { RoomStateTransitionOptions, RoomRow } from "./RoomTypes.js";
 import { ROOM_RETENTION_OPERATION_ID } from "./RoomConstants.js";
@@ -10,15 +10,15 @@ import { ROOM_RETENTION_OPERATION_ID } from "./RoomConstants.js";
  * 独立してテスト可能にする。
  */
 
-/** 許可される状態遷移: waiting → preparing → in_progress → finished、および waiting → finished */
+/** waiting → preparing → in_progress。終了はどの進行段階でも可能です。 */
 export function isAllowedTransition(
   current: RoomStatus,
   next: RoomStatus,
 ): boolean {
   return (
-    (current === "waiting" && (next === "preparing" || next === "finished")) ||
+    (current === "waiting" && next === "preparing") ||
     (current === "preparing" && next === "in_progress") ||
-    (current === "in_progress" && next === "finished")
+    (current !== "finished" && next === "finished")
   );
 }
 
@@ -79,8 +79,18 @@ export interface TransitionContext {
   broadcastRoomSnapshot(snapshot: RoomSnapshot): void;
   /** カスタムルームインデックス同期をキューイングする */
   enqueueCustomRoomIndexSync(): Promise<void>;
-  /** finishedRoomRetentionMs を取得する */
-  getFinishedRoomRetentionMs(): number;
+}
+
+/** 操作の発生時刻はクライアントが指定できるため、削除期限には使わない。 */
+export function roomRetentionDueAt(room: RoomRow): number {
+  if (!isAllowedTransition(room.state, "finished"))
+    throw new FlareLobbyError("ROOM_FINISHED");
+  const dueAt = Date.now() + room.finishedRoomRetentionMs;
+  if (!isSafeTimestamp(dueAt))
+    throw new FlareLobbyError("INVALID_PAYLOAD", {
+      message: "終了時刻と保持期間から安全な期限を計算できません。",
+    });
+  return dueAt;
 }
 
 /** 遷移実行結果 */
@@ -127,20 +137,8 @@ export async function executeTransition(
     });
   }
 
-  let retentionDueAt: number | null = null;
-
-  if (transition.status === "finished") {
-    const at = Date.parse(transition.at);
-    const dueAt = at + context.getFinishedRoomRetentionMs();
-
-    if (!Number.isSafeInteger(dueAt)) {
-      throw new FlareLobbyError("INVALID_PAYLOAD", {
-        message: "終了時刻と保持期間から安全な期限を計算できません。",
-      });
-    }
-
-    retentionDueAt = dueAt;
-  }
+  const retentionDueAt =
+    transition.status === "finished" ? roomRetentionDueAt(room) : null;
 
   writeRoomState(
     context,

@@ -1,7 +1,7 @@
 import {
   normalizeMatchmakingSearchPolicy,
   shouldContinueMatchmakingSearch,
-  normalizeMatchmakingPoolSizes,
+  normalizeMatchmakingPool,
   selectMatchCandidates,
 } from "@flarelobby/core";
 import type {
@@ -389,37 +389,21 @@ export function simulateMatchmaking(
         continue;
       }
 
-      if (
-        record.cancellationAtMs !== null &&
-        record.cancellationAtMs <= timeMs
-      ) {
-        record.status = "cancelled";
-        record.cancelledAtMs = timeMs;
-        sequence += 1;
-        events.push({
-          sequence,
-          atMs: timeMs,
-          type: "cancelled",
-          ticketIds: [record.id],
-          playerIds: record.members.map((member) => member.id),
-          candidateId: null,
-        });
-        continue;
-      }
-
-      if (record.expiresAtMs !== null && record.expiresAtMs <= timeMs) {
-        record.status = "expired";
-        record.expiredAtMs = timeMs;
-        sequence += 1;
-        events.push({
-          sequence,
-          atMs: timeMs,
-          type: "expired",
-          ticketIds: [record.id],
-          playerIds: record.members.map((member) => member.id),
-          candidateId: null,
-        });
-      }
+      // 開始前のイベントも実際の発生順で決め、同時刻だけ取消を優先する。
+      const cancelled =
+        (record.cancellationAtMs ?? Infinity) <=
+        (record.expiresAtMs ?? Infinity);
+      record.status = cancelled ? "cancelled" : "expired";
+      if (cancelled) record.cancelledAtMs = timeMs;
+      else record.expiredAtMs = timeMs;
+      events.push({
+        sequence: ++sequence,
+        atMs: timeMs,
+        type: record.status,
+        ticketIds: [record.id],
+        playerIds: record.members.map((member) => member.id),
+        candidateId: null,
+      });
     }
 
     const waitingTickets = [...waiting]
@@ -914,34 +898,15 @@ function createReplayConfig(input: {
 }
 
 function normalizePool(input: MatchmakingPool): MatchmakingPool {
-  if (
-    !isRecord(input) ||
-    !isNonEmptyString(input.id) ||
-    !isNonEmptyString(input.gameId) ||
-    !isNonEmptyString(input.seasonId) ||
-    !isNonEmptyString(input.mode) ||
-    !isNonEmptyString(input.region)
-  ) {
+  try {
+    return normalizeMatchmakingPool(input);
+  } catch (error) {
+    if (error instanceof RangeError)
+      throw new RangeError(
+        "シミュレーション Pool のパーティー設定が不正です。",
+      );
     throw new TypeError("シミュレーション Pool の形式が不正です。");
   }
-
-  try {
-    normalizeMatchmakingPoolSizes(input);
-  } catch {
-    throw new RangeError("シミュレーション Pool のパーティー設定が不正です。");
-  }
-
-  return Object.freeze({
-    id: input.id,
-    gameId: input.gameId,
-    seasonId: input.seasonId,
-    mode: input.mode,
-    region: input.region,
-    ...(input["teamSize"] === undefined ? {} : { teamSize: input["teamSize"] }),
-    ...(input["maxPartySize"] === undefined
-      ? {}
-      : { maxPartySize: input["maxPartySize"] }),
-  });
 }
 
 /** パーティー人数を検証します。省略時は 1 人チケットです。 */
@@ -1044,14 +1009,6 @@ function assertNonEmptyString(
   if (typeof value !== "string" || value.length === 0) {
     throw new TypeError(`${name}は空でない文字列で指定してください。`);
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0;
 }
 
 function deepFreeze<T>(value: T, visited = new WeakSet<object>()): T {

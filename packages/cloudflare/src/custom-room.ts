@@ -315,6 +315,9 @@ export async function createCustomRoom<
         maxSpectators: input.maxSpectators,
         joinMethod: input.joinMethod,
         ...(input.password === null ? {} : { password: input.password }),
+        ...(configuration.customRooms.teams === undefined
+          ? {}
+          : { teams: configuration.customRooms.teams }),
         ...(configuration.customRooms.finishedRoomRetentionMs === undefined
           ? {}
           : {

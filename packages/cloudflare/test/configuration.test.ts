@@ -125,6 +125,30 @@ describe("defineFlareLobby", () => {
     );
   });
 
+  it("加算後に Date の上限を超える保持期間を拒否する", () => {
+    const config = createValidConfiguration();
+    config.customRooms.finishedRoomRetentionMs = 8_640_000_000_000_000;
+    expectConfigurationError(
+      () => defineFlareLobby(config),
+      "INVALID_CUSTOM_ROOM_CONFIGURATION",
+    );
+  });
+
+  it("チーム選択と同じく前後の空白を除いた ID で重複を拒否する", () => {
+    const config = createValidConfiguration();
+    expectConfigurationError(
+      () =>
+        defineFlareLobby({
+          ...config,
+          customRooms: {
+            ...config.customRooms,
+            teams: [{ id: "blue" }, { id: " blue " }],
+          },
+        }),
+      "INVALID_CUSTOM_ROOM_CONFIGURATION",
+    );
+  });
+
   it("ルーム作成頻度の上限が不正な設定を拒否する", () => {
     const configuration = createValidConfiguration();
     configuration.inputLimits.maxRoomCreationsPerMinute = 0;

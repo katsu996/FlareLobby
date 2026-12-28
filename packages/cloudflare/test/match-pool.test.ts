@@ -690,29 +690,67 @@ describe("Match Pool Durable Object", () => {
     await expect(stub.getNextAlarm()).resolves.toBeNull();
   });
 
-  it("最終段階で探索上限に達した場合も次回 Alarm で残りの組を成立させる", async () => {
+  it("別の組で使われた候補 ID は待機状態を変えずに拒否する", async () => {
     const { stub } = await createInitializedPool();
-    const expiresAt = Date.now() + 90_000;
-    for (const rating of [1200, 1300, 1400, 1500]) {
+    const ids: string[] = [];
+    for (const rating of [1200, 1400, 1600, 1800]) {
       const principal = await createGatewayPrincipal(crypto.randomUUID());
-      await stub.createTicket(
-        createTicketOptions(principal, { rating, expiresAt }),
+      ids.push(
+        (await stub.createTicket(createTicketOptions(principal, { rating })))
+          .id,
       );
     }
-    await runInDurableObject(stub, async (instance, state) => {
-      await instance.configureSearchPolicy({ maxMatchesPerSearch: 1 });
-      state.storage.sql.exec(
-        "UPDATE flarelobby_matchmaking_tickets SET queued_at = ?",
-        new Date(Date.now() - 61_000).toISOString(),
-      );
-      await instance.alarm();
-      expect((await instance.getSnapshot())?.waitingCount).toBe(2);
-      expect(await instance.getNextAlarm()).toBeLessThan(expiresAt);
-      await instance.alarm();
-      expect((await instance.getSnapshot())?.waitingCount).toBe(0);
-      expect(await instance.getNextAlarm()).toBeNull();
+    const candidate = {
+      id: crypto.randomUUID(),
+      pool: (await stub.getSnapshot())!.pool,
+      createdAt: new Date().toISOString(),
+    };
+    await stub.reserveCandidate({
+      candidate: { ...candidate, ticketIds: [ids[0]!, ids[1]!] },
     });
+    expect(
+      await captureErrorCode(stub, (instance) =>
+        instance.reserveCandidate({
+          candidate: { ...candidate, ticketIds: [ids[2]!, ids[3]!] },
+        }),
+      ),
+    ).toBe("CONFLICT");
+    expect((await stub.getSnapshot())?.waitingCount).toBe(2);
   });
+
+  it.each([
+    { maxMatchesPerSearch: 1 },
+    {
+      maxTicketsPerSearch: 8,
+      maxMatchesPerSearch: 2,
+      maxCandidatesPerSearch: 1,
+    },
+  ])(
+    "最終段階で探索上限に達した場合も次回 Alarm で残りの組を成立させる: %o",
+    async (policy) => {
+      const { stub } = await createInitializedPool();
+      const expiresAt = Date.now() + 90_000;
+      for (const rating of [1200, 1300, 1400, 1500]) {
+        const principal = await createGatewayPrincipal(crypto.randomUUID());
+        await stub.createTicket(
+          createTicketOptions(principal, { rating, expiresAt }),
+        );
+      }
+      await runInDurableObject(stub, async (instance, state) => {
+        await instance.configureSearchPolicy(policy);
+        state.storage.sql.exec(
+          "UPDATE flarelobby_matchmaking_tickets SET queued_at = ?",
+          new Date(Date.now() - 61_000).toISOString(),
+        );
+        await instance.alarm();
+        expect((await instance.getSnapshot())?.waitingCount).toBe(2);
+        expect(await instance.getNextAlarm()).toBeLessThan(expiresAt);
+        await instance.alarm();
+        expect((await instance.getSnapshot())?.waitingCount).toBe(0);
+        expect(await instance.getNextAlarm()).toBeNull();
+      });
+    },
+  );
 
   it("先頭のキャンセルで探索範囲に入った組を期限前に成立させる", async () => {
     const { stub } = await createInitializedPool();

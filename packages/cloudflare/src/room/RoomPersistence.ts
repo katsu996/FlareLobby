@@ -1,5 +1,5 @@
 import { isJsonObject } from "../json.js";
-import { FlareLobbyError } from "@flarelobby/core";
+import { FlareLobbyError, isSafeTimestamp } from "@flarelobby/core";
 import type {
   CustomRoom,
   JsonValue,
@@ -158,7 +158,7 @@ export class RoomPersistence {
       Math.max(this.deps.now(), normalized.createdAt) +
       room.processedCommandRetentionMs;
 
-    if (!Number.isSafeInteger(expiresAtCandidate)) {
+    if (!isSafeTimestamp(expiresAtCandidate)) {
       throw new FlareLobbyError("INVALID_PAYLOAD", {
         message: "処理済みコマンドの保持期限を安全に計算できません。",
       });
@@ -445,7 +445,7 @@ export class RoomPersistence {
     const disconnectedAtMs = Date.parse(disconnectedAt);
     const dueAt = disconnectedAtMs + room.disconnectGracePeriodMs;
 
-    if (!Number.isSafeInteger(dueAt)) {
+    if (!isSafeTimestamp(dueAt)) {
       return;
     }
 
@@ -462,6 +462,7 @@ export class RoomPersistence {
     disconnectedAt: Timestamp,
     dueAt: number,
   ): void {
+    if (!isSafeTimestamp(dueAt)) throw new FlareLobbyError("INVALID_PAYLOAD");
     this.deps.storage.sql.exec(
       `INSERT INTO flarelobby_room_scheduled_operations (
         operation_id,

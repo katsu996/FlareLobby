@@ -24,10 +24,9 @@ import { createMatchmakingPoolKey } from "./match-pool/MatchInput.js";
 import {
   authorizeGatewayOperation,
   createErrorResponse,
-  authenticateGatewayRequest,
+  authenticateEventWebSocketRequest,
   issueJoinToken,
   readValidatedJsonBody,
-  readWebSocketJoinToken,
 } from "./security.js";
 import type { AuthenticatedGatewayRequest } from "./security.js";
 import {
@@ -259,23 +258,8 @@ export async function upgradeMatchmakingTicketWebSocket<
   configuration: FlareLobbyConfiguration<TApp>,
   route: MatchmakingTicketWebSocketRoute,
 ): Promise<Response> {
-  if (
-    request.method !== "GET" ||
-    request.headers.get("Upgrade")?.toLowerCase() !== "websocket"
-  ) {
-    return createErrorResponse(new FlareLobbyError("INVALID_MESSAGE"));
-  }
-
-  const token = readWebSocketJoinToken(request);
-  if (!token.ok) {
-    return createErrorResponse(token.error);
-  }
-
-  const headers = new Headers(request.headers);
-  headers.set("Authorization", `Bearer ${token.value}`);
-  const authenticationRequest = new Request(request, { headers });
-  const authenticatedRequest = await authenticateGatewayRequest(
-    authenticationRequest,
+  const authenticatedRequest = await authenticateEventWebSocketRequest(
+    request,
     configuration.authenticate,
     env.FLARE_LOBBY_TOKEN_SECRET,
   );
@@ -310,11 +294,7 @@ export async function upgradeMatchmakingTicketWebSocket<
       return createErrorResponse(new FlareLobbyError("FORBIDDEN"));
     }
 
-    headers.set(
-      "Authorization",
-      `Bearer ${authenticatedRequest.value.gatewayPrincipal.token}`,
-    );
-    return await poolStub.fetch(new Request(request, { headers }));
+    return await poolStub.fetch(authenticatedRequest.value.forward);
   } catch (error) {
     return createErrorResponse(normalizeGatewayError(error));
   }

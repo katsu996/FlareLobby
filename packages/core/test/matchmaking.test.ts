@@ -4,6 +4,8 @@ import {
   DEFAULT_MATCHMAKING_SEARCH_WIDTH_STAGES,
   averageMemberRating,
   shouldContinueMatchmakingSearch,
+  isSafeTimestamp,
+  normalizeMatchmakingPool,
   compareMatchCandidateQuality,
   evaluateMatchCandidate,
   findBestMatchCandidate,
@@ -31,6 +33,46 @@ it("凍結済みポリシーだけを再利用し、成立せず打ち切った�
   expect(shouldContinueMatchmakingSearch(policy, 2, 0, 4)).toBe(false);
   expect(shouldContinueMatchmakingSearch(policy, 2, 1, 2)).toBe(true);
   expect(shouldContinueMatchmakingSearch(policy, 2, 1, 1)).toBe(false);
+});
+
+it("候補予算が全組合せより少ないときだけ成立後に再探索する", () => {
+  const policy = normalizeMatchmakingSearchPolicy({
+    maxCandidatesPerSearch: 6,
+  });
+  expect(shouldContinueMatchmakingSearch(policy, 4, 1, 2)).toBe(false);
+  expect(shouldContinueMatchmakingSearch(policy, 5, 1, 3)).toBe(true);
+  expect(shouldContinueMatchmakingSearch(policy, 5, 0, 5)).toBe(false);
+});
+
+it("同じプレイヤーの別チケットを複数の組に選ばない", () => {
+  const a = ticket("a", 1500);
+  expect(
+    selectMatchCandidates(
+      [a, ticket("b", 1500), { ...a, id: "c" }, ticket("d", 1500)],
+      { now: NOW },
+    ),
+  ).toHaveLength(1);
+});
+
+it("Date の上限を超えた安全整数と負数を時刻に使わない", () => {
+  const max = 8_640_000_000_000_000;
+  expect(isSafeTimestamp(max)).toBe(true);
+  expect(isSafeTimestamp(max + 1)).toBe(false);
+  expect(getNextMatchmakingSearchAt(undefined, max - 1, max)).toBeNull();
+  expect(isSafeTimestamp(-1)).toBe(false);
+  expect(() => selectMatchCandidates([], { now: max + 1 })).toThrow(RangeError);
+});
+
+it("Pool の人数は指定された項目だけを保持し、不整合を拒否する", () => {
+  expect(normalizeMatchmakingPool({ ...pool, extra: true })).toStrictEqual(
+    pool,
+  );
+  expect(() => normalizeMatchmakingPool({ ...pool, teamSize: 2 })).toThrow(
+    RangeError,
+  );
+  expect(() => normalizeMatchmakingPool({ ...pool, mode: "" })).toThrow(
+    TypeError,
+  );
 });
 
 it("探索と計測に使う構成員平均は整数化しない", () => {

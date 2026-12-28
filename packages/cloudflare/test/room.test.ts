@@ -237,6 +237,28 @@ describe("Room Durable Object の永続状態とライフサイクル", () => {
     ]);
   });
 
+  it("ホストの指定時刻で Room の保持期間を延長できない", async () => {
+    const id = crypto.randomUUID();
+    const room = env.FLARE_LOBBY_ROOMS.getByName(id);
+    await room.initialize(
+      createRoomOptions(id, { finishedRoomRetentionMs: 60_000 }),
+    );
+    const start = Date.now();
+    await room.close({
+      gatewayPrincipal: await createGatewayPrincipal(
+        "principal-host",
+        "player-host",
+      ),
+      participantId: "participant-host",
+      at: new Date(start + 86_400_000).toISOString(),
+    });
+    const retention = (await room.listScheduledOperations()).find(
+      (op: RoomScheduledOperation) => op.kind === "room_retention",
+    );
+    expect(retention?.dueAt).toBeGreaterThanOrEqual(start + 60_000);
+    expect(retention?.dueAt).toBeLessThanOrEqual(Date.now() + 60_000);
+  });
+
   it("終了済み Room を保持期間後に削除し、Alarm 再実行で状態を二重処理しない", async () => {
     const roomId = `room-retention-${crypto.randomUUID()}`;
     const room = env.FLARE_LOBBY_ROOMS.getByName(roomId);

@@ -471,15 +471,7 @@ describe("Room 追加の分岐", () => {
       stub,
       async (instance: RoomDurableObject) => {
         const room = await instance["persistence"].readRoomRow();
-        return (
-          instance as unknown as {
-            expireDisconnectedParticipant(
-              room: unknown,
-              participantId: string,
-              disconnectedAt: string,
-            ): string;
-          }
-        ).expireDisconnectedParticipant(
+        return instance["membership"].expireDisconnectedParticipant(
           room,
           "participant-host",
           new Date(Date.now() - 3_600_000).toISOString(),
