@@ -236,6 +236,13 @@ describe("Matchmaking Gateway API", () => {
       requestId: `cancel-${cancelledPrincipal}`,
       ticketId: cancellable.ticket.id,
     };
+    const invalid = await fetchWorker(cancelPath, cancelledPrincipal, {
+      method: "POST",
+      body: JSON.stringify({ ...cancelBody, requestId: 42 }),
+    });
+    await expect(invalid.json()).resolves.toMatchObject({
+      code: "INVALID_PAYLOAD",
+    });
     const cancelledResponse = await fetchWorker(
       cancelPath,
       cancelledPrincipal,

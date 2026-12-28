@@ -1,4 +1,5 @@
 import { FlareLobbyError } from "@flarelobby/core";
+import { normalizeGatewayError } from "./gateway-error.js";
 import { createMatchmakingPoolKey } from "./match-pool/MatchInput.js";
 import type { AnyFlareLobbyApp } from "@flarelobby/core";
 
@@ -219,9 +220,7 @@ export async function handlePartyRequest<TEnv extends FlareLobbyBindings>(
           dissolved:
             (await partyStub.leaveParty({
               gatewayPrincipal,
-              ...(typeof body["requestId"] === "string"
-                ? { requestId: body["requestId"] }
-                : {}),
+              ...optionalRequestId(body),
             })) === null,
         });
       case "transferLeadership": {
@@ -231,9 +230,7 @@ export async function handlePartyRequest<TEnv extends FlareLobbyBindings>(
         const party = await partyStub.transferLeadership({
           gatewayPrincipal,
           playerId: readRequiredString(body, "playerId"),
-          ...(typeof body["requestId"] === "string"
-            ? { requestId: body["requestId"] }
-            : {}),
+          requestId: readRequiredString(body, "requestId"),
         });
         return Response.json({ party });
       }
@@ -244,9 +241,7 @@ export async function handlePartyRequest<TEnv extends FlareLobbyBindings>(
         return Response.json({
           party: await partyStub.dissolveParty({
             gatewayPrincipal,
-            ...(typeof body["requestId"] === "string"
-              ? { requestId: body["requestId"] }
-              : {}),
+            ...optionalRequestId(body),
           }),
         });
       case "events": {
@@ -358,10 +353,10 @@ function readOptionalPositiveInteger(
   return value;
 }
 
-function normalizeGatewayError(error: unknown): FlareLobbyError {
-  return error instanceof FlareLobbyError
-    ? error
-    : new FlareLobbyError("CONNECTION_FAILED");
+function optionalRequestId(body: Record<string, unknown>) {
+  return body["requestId"] === undefined
+    ? {}
+    : { requestId: readRequiredString(body, "requestId") };
 }
 
 function notFound(): Response {

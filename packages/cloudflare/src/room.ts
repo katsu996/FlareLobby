@@ -39,6 +39,7 @@ import type { IRoomDurableObject } from "./room/IRoom.js";
 import { executeTransition, writeRoomState } from "./room/RoomStateMachine.js";
 import type {
   RoomWebSocketAttachment,
+  RoomCreationRequest,
   RoomInitializationOptions,
   RoomParticipantJoinOptions,
   RoomParticipantJoinResult,
@@ -73,17 +74,9 @@ import {
 } from "./room/RoomConstants.js";
 import {
   getRoomWebSocketTag,
-  getWebSocketRoomId,
-  hasWebSocketProtocol,
-  createWebSocketTags,
   readWebSocketAttachment,
   createRoomSnapshotEvent,
-  readLastRevision,
-  scopeWebSocketRequestId,
-  requireJsonObject,
-  optionalString,
   closeWebSocketSafely,
-  normalizeWebSocketError,
 } from "./room/RoomProtocol.js";
 import {
   isValidTimestamp,
@@ -105,11 +98,8 @@ import {
   assertActiveRoom,
   assertPlayerRole,
 } from "./room/RoomAuth.js";
-import {
-  RoomPersistence,
-  migrateRoomSchema,
-  deleteRoomState,
-} from "./room/RoomPersistence.js";
+import { RoomPersistence } from "./room/RoomPersistence.js";
+import { migrateRoomSchema, deleteRoomState } from "./room/RoomSchema.js";
 import { RoomIndexSync } from "./room/RoomIndexSync.js";
 import { RoomOperations } from "./room/RoomOperations.js";
 import { RoomWebSocketHandler } from "./room/RoomWebSocketHandler.js";
@@ -196,11 +186,8 @@ export class RoomDurableObject
       {
         operations: this,
         persistence: this.persistence,
-        getWebSocketRoomId,
-        hasWebSocketProtocol,
         readWebSocketJoinToken,
         verifyWebSocketRoomToken,
-        readLastRevision,
         expireDisconnectedParticipant: async (room, id, at) => {
           const result = this.expireDisconnectedParticipant(room, id, at);
           if (result === "removed")
@@ -209,18 +196,11 @@ export class RoomDurableObject
         },
         issueResumeToken,
         ctx,
-        createWebSocketTags,
-        createRoomSnapshotEvent,
         sendProtocolMessage: this.sendProtocolMessage.bind(this),
-        normalizeWebSocketError,
         readWebSocketAttachment,
         closeWebSocketSafely,
         validateWebSocketCommand,
         sendWebSocketFailure: this.sendWebSocketFailure.bind(this),
-        scopeWebSocketRequestId,
-        requireJsonObject,
-        isNonEmptyString,
-        optionalString,
         dispatchGameMessage: this.dispatchGameMessage.bind(this),
       },
       env,
@@ -281,6 +261,21 @@ export class RoomDurableObject
   public async initialize(
     options: RoomInitializationOptions,
   ): Promise<RoomSnapshot> {
+    return (await this.initializeRoom(options)).snapshot;
+  }
+
+  /** 作成条件と初回応答を Room 本体と同時に確定します。 */
+  public async initializeCustomRoom(
+    options: RoomInitializationOptions,
+    creation: RoomCreationRequest,
+  ): Promise<RoomProcessedCommand | null> {
+    return (await this.initializeRoom(options, creation)).command;
+  }
+
+  private async initializeRoom(
+    options: RoomInitializationOptions,
+    creation?: RoomCreationRequest,
+  ) {
     const context =
       options.observability ?? createObservabilityContext(undefined);
     const sink = createObservabilitySink(this.env.FLARE_LOBBY_ANALYTICS);
@@ -309,12 +304,15 @@ export class RoomDurableObject
             throw new FlareLobbyError("CONNECTION_FAILED");
           }
 
+          // 同時再送では先着の結果だけを返し、保持期限後に別条件で再作成しない。
+          const command = creation
+            ? await this.persistence.getProcessedCommand(creation.requestId)
+            : null;
           await this.indexSync.enqueueCustomRoomIndexSync();
-
-          return snapshot;
+          return { snapshot, command };
         }
 
-        try {
+        const result = this.ctx.storage.transactionSync(() => {
           this.ctx.storage.sql.exec(
             `INSERT INTO flarelobby_rooms (
           singleton_id,
@@ -407,31 +405,37 @@ export class RoomDurableObject
             throw new FlareLobbyError("CONNECTION_FAILED");
           }
 
-          if (normalized.participants.length)
-            await this.persistence.synchronizeAlarm();
-          await this.indexSync.enqueueCustomRoomIndexSync();
-
-          return snapshot;
-        } catch (error) {
-          /* istanbul ignore start -- 初期化中のストレージ障害時のみ到達するため、通常テストでは起きない防御です。 */
-          // 初期化途中のストレージ失敗で Room 本体だけが残ると、次の再送が
-          // 参加者のない半端な Room を成功として返してしまいます。初期化
-          // リクエストはこの入力ゲート内で直列化されるため、失敗時に新規
-          // 状態をまとめて消去してから同じエラーを返します。
-          try {
-            deleteRoomState(this.ctx.storage.sql);
-            await this.ctx.storage.deleteAlarm();
-          } catch {
-            // 元の失敗理由を隠さず、公開用の安定したエラーへ正規化します。
-          }
-
-          if (error instanceof FlareLobbyError) {
-            throw error;
-          }
-
-          throw new FlareLobbyError("CONNECTION_FAILED");
-          /* istanbul ignore stop */
-        }
+          if (!creation) return { snapshot, command: null };
+          if (
+            normalized.kind !== "custom" ||
+            !isNonEmptyString(creation.joinToken) ||
+            !isNonEmptyString(creation.websocketUrl)
+          )
+            throw new FlareLobbyError("INVALID_PAYLOAD");
+          const { command } = this.persistence.writeProcessedCommand({
+            requestId: creation.requestId,
+            command: "custom_room.create",
+            payload: creation.payload,
+            result: {
+              roomId: normalized.roomId,
+              participantId: normalized.hostParticipantId,
+              role: "player",
+              joinMethod: normalized.joinMethod,
+              invitationCode:
+                normalized.joinMethod === "invitation"
+                  ? normalized.invitationCode
+                  : null,
+              joinToken: creation.joinToken,
+              websocketUrl: creation.websocketUrl,
+              snapshot: snapshot as unknown as JsonValue,
+            },
+          });
+          return { snapshot, command };
+        });
+        if (normalized.participants.length || creation)
+          await this.persistence.synchronizeAlarm();
+        await this.indexSync.enqueueCustomRoomIndexSync();
+        return result;
       },
     );
   }

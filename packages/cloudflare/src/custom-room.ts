@@ -1,4 +1,6 @@
-import { FlareLobbyError, isFlareLobbyErrorCode } from "@flarelobby/core";
+import { FlareLobbyError } from "@flarelobby/core";
+import { normalizeGatewayError } from "./gateway-error.js";
+import type { RoomCreationRequest } from "./room/RoomTypes.js";
 import type {
   AnyFlareLobbyApp,
   AppRoomSettings,
@@ -186,7 +188,10 @@ interface NormalizedCustomRoomCreationInput {
 interface CustomRoomGatewayStub {
   getSnapshot(): Promise<RoomSnapshot | null>;
   getProcessedCommand(requestId: string): Promise<RoomProcessedCommand | null>;
-  initialize(options: RoomInitializationOptions): Promise<RoomSnapshot>;
+  initializeCustomRoom(
+    options: RoomInitializationOptions,
+    creation: RoomCreationRequest,
+  ): Promise<RoomProcessedCommand | null>;
   join(options: {
     readonly gatewayPrincipal: AuthenticatedGatewayRequest["gatewayPrincipal"];
     readonly role: RoomParticipantRole;
@@ -291,87 +296,76 @@ export async function createCustomRoom<
     }
 
     const invitationCode = createInvitationCode();
-    const snapshot = await room.initialize({
-      room: {
-        id: roomId,
-        kind: "custom",
-        invitationCode,
-        visibility: input.visibility,
-        settings: input.settings,
-        metadata: { name: input.name },
-      },
-      host: {
-        participantId,
-        playerId: authenticatedRequest.principal.playerId,
-      },
-      participants: [
-        {
-          kind: "player",
-          id: participantId,
-          player: { id: authenticatedRequest.principal.playerId },
-          teamId: null,
-          ready: false,
+    const stored = await room.initializeCustomRoom(
+      {
+        room: {
+          id: roomId,
+          kind: "custom",
+          invitationCode,
+          visibility: input.visibility,
+          settings: input.settings,
+          metadata: { name: input.name },
         },
-      ],
-      maxPlayers: input.maxPlayers,
-      maxSpectators: input.maxSpectators,
-      joinMethod: input.joinMethod,
-      ...(input.password === null ? {} : { password: input.password }),
-      ...(configuration.customRooms.finishedRoomRetentionMs === undefined
-        ? {}
-        : {
-            finishedRoomRetentionMs:
-              configuration.customRooms.finishedRoomRetentionMs,
-          }),
-      ...(configuration.customRooms.resumeTokenTtlMs === undefined
-        ? {}
-        : { resumeTokenTtlMs: configuration.customRooms.resumeTokenTtlMs }),
-      ...(configuration.customRooms.disconnectGracePeriodMs === undefined
-        ? {}
-        : {
-            disconnectGracePeriodMs:
-              configuration.customRooms.disconnectGracePeriodMs,
-          }),
-      ...(configuration.customRooms.eventHistoryLimit === undefined
-        ? {}
-        : { eventHistoryLimit: configuration.customRooms.eventHistoryLimit }),
-      ...(configuration.customRooms.processedCommandRetentionMs === undefined
-        ? {}
-        : {
-            processedCommandRetentionMs:
-              configuration.customRooms.processedCommandRetentionMs,
-          }),
-      observability,
-    });
-    const snapshotInvitationCode = getSnapshotInvitationCode(snapshot);
-
-    if (input.joinMethod === "invitation") {
+        host: {
+          participantId,
+          playerId: authenticatedRequest.principal.playerId,
+        },
+        participants: [
+          {
+            kind: "player",
+            id: participantId,
+            player: { id: authenticatedRequest.principal.playerId },
+            teamId: null,
+            ready: false,
+          },
+        ],
+        maxPlayers: input.maxPlayers,
+        maxSpectators: input.maxSpectators,
+        joinMethod: input.joinMethod,
+        ...(input.password === null ? {} : { password: input.password }),
+        ...(configuration.customRooms.finishedRoomRetentionMs === undefined
+          ? {}
+          : {
+              finishedRoomRetentionMs:
+                configuration.customRooms.finishedRoomRetentionMs,
+            }),
+        ...(configuration.customRooms.resumeTokenTtlMs === undefined
+          ? {}
+          : { resumeTokenTtlMs: configuration.customRooms.resumeTokenTtlMs }),
+        ...(configuration.customRooms.disconnectGracePeriodMs === undefined
+          ? {}
+          : {
+              disconnectGracePeriodMs:
+                configuration.customRooms.disconnectGracePeriodMs,
+            }),
+        ...(configuration.customRooms.eventHistoryLimit === undefined
+          ? {}
+          : { eventHistoryLimit: configuration.customRooms.eventHistoryLimit }),
+        ...(configuration.customRooms.processedCommandRetentionMs === undefined
+          ? {}
+          : {
+              processedCommandRetentionMs:
+                configuration.customRooms.processedCommandRetentionMs,
+            }),
+        observability,
+      },
+      {
+        requestId: input.requestId,
+        payload: input.payload,
+        joinToken: joinToken.value,
+        websocketUrl: createWebSocketUrl(request, roomId),
+      },
+    );
+    if (stored === null) throw new FlareLobbyError("CONFLICT");
+    const result = restoreExistingCreationResult<TApp>(stored, input);
+    if (result.ok && result.value.invitationCode !== null) {
       await registerCustomRoomInvitation(
         env.FLARE_LOBBY_DB,
-        snapshotInvitationCode,
+        result.value.invitationCode,
         roomId,
       );
     }
-
-    const result: CustomRoomCreationResult<TApp> = {
-      roomId,
-      participantId,
-      role: "player",
-      joinMethod: input.joinMethod,
-      invitationCode:
-        input.joinMethod === "invitation" ? snapshotInvitationCode : null,
-      joinToken: joinToken.value,
-      websocketUrl: createWebSocketUrl(request, roomId),
-      snapshot: snapshot as RoomSnapshot<TApp>,
-    };
-    const stored = await room.recordProcessedCommand({
-      requestId: input.requestId,
-      command: CUSTOM_ROOM_CREATE_COMMAND,
-      payload: input.payload,
-      result: toJsonObject(result),
-    });
-
-    return parseCreationResult<TApp>(stored.result);
+    return result;
   } catch (error) {
     return {
       ok: false,
@@ -1258,15 +1252,6 @@ function createWebSocketUrl(request: Request, roomId: string): string {
   return url.toString();
 }
 
-function getSnapshotInvitationCode(snapshot: RoomSnapshot): string {
-  /* istanbul ignore next -- 招待コード経路ではカスタムルームのみ扱うため、他種別は起きない防御です。 */
-  if (snapshot.room.kind !== "custom") {
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-
-  return snapshot.room.invitationCode;
-}
-
 function restoreExistingCreationResult<TApp extends AnyFlareLobbyApp>(
   existing: {
     readonly command: string;
@@ -1344,28 +1329,6 @@ function toJsonObject(value: unknown): JsonObject {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
-}
-
-function normalizeGatewayError(error: unknown): FlareLobbyError {
-  if (error instanceof FlareLobbyError) {
-    return error;
-  }
-
-  const remoteError =
-    typeof error === "object" && error !== null
-      ? (error as { code?: unknown; message?: unknown })
-      : null;
-
-  if (remoteError !== null && isFlareLobbyErrorCode(remoteError.code)) {
-    return new FlareLobbyError(
-      remoteError.code,
-      isNonEmptyString(remoteError.message)
-        ? { message: remoteError.message }
-        : undefined,
-    );
-  }
-
-  return new FlareLobbyError("CONNECTION_FAILED");
 }
 
 function isPositiveSafeInteger(value: unknown): value is number {

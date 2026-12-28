@@ -259,6 +259,18 @@ describe("Party Gateway API", () => {
     );
     expect(accepted2Response.status).toBe(200);
 
+    const missingId = await fetchWorker(
+      `/v1/parties/${encodeURIComponent(created.partyId)}/transfer-leadership`,
+      leader,
+      {
+        method: "POST",
+        body: JSON.stringify({ playerId: `${invited}-player` }),
+      },
+    );
+    await expect(missingId.json()).resolves.toMatchObject({
+      code: "INVALID_PAYLOAD",
+    });
+
     // リーダー委譲
     const transferredResponse = await fetchWorker(
       `/v1/parties/${encodeURIComponent(created.partyId)}/transfer-leadership`,

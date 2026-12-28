@@ -113,14 +113,6 @@ function createDeps(
     markWebSocketDisconnected: vi.fn(async () => undefined),
     expireDisconnectedParticipant: async () => "noop" as const,
     cancelDisconnectOperation: vi.fn(),
-    createRoomSnapshotEvent: (value: RoomSnapshot) =>
-      ({
-        protocolVersion: 1,
-        kind: "event",
-        event: "room.snapshot",
-        revision: 2,
-        payload: value,
-      }) as never,
     readResumeEvents: () => ({ useSnapshot: true, events: [] }),
     setReady: vi.fn(async () => snapshot()),
     selectTeam: vi.fn(async () => snapshot()),
@@ -129,20 +121,12 @@ function createDeps(
     kick: vi.fn(async () => snapshot()),
     startMatch: vi.fn(async () => snapshot()),
     close: vi.fn(async () => snapshot()),
-    scopeWebSocketRequestId: (
-      _principalId: string,
-      requestId: string | undefined,
-    ) => requestId ?? "generated-request-id",
     issueResumeToken: vi.fn(async () => ({
       ok: true as const,
       value: "resume-token",
     })),
     readWebSocketJoinToken: () => ({ ok: true as const, value: "join-token" }),
     readWebSocketAttachment: () => attachment() as never,
-    createWebSocketTags: () => ["room-1"],
-    getWebSocketRoomId: () => "room-1",
-    hasWebSocketProtocol: () => true,
-    readLastRevision: () => ({ ok: true as const, value: 0 }),
     verifyWebSocketRoomToken: vi.fn(async () => ({
       ok: true as const,
       value: joinClaims(),
@@ -163,30 +147,7 @@ function createDeps(
     },
     sendWebSocketFailure: vi.fn(),
     sendProtocolMessage: vi.fn(() => true),
-    normalizeWebSocketError: (error: unknown, requestId?: string) =>
-      error instanceof FlareLobbyError
-        ? error
-        : new FlareLobbyError(
-            "CONNECTION_FAILED",
-            requestId === undefined ? {} : { requestId },
-          ),
     closeWebSocketSafely: vi.fn(),
-    requireJsonObject: (value: unknown) => {
-      if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        throw new FlareLobbyError("INVALID_PAYLOAD");
-      }
-      return value as Record<string, unknown>;
-    },
-    optionalString: (value: unknown) =>
-      value === undefined || value === null
-        ? undefined
-        : typeof value === "string"
-          ? value
-          : (() => {
-              throw new FlareLobbyError("INVALID_PAYLOAD");
-            })(),
-    isNonEmptyString: (value: unknown): value is string =>
-      typeof value === "string" && value.length > 0,
     dispatchGameMessage: vi.fn(async () => {
       throw new FlareLobbyError("INVALID_PAYLOAD");
     }),
@@ -208,10 +169,11 @@ function createEnv(rateAllowed = true) {
 }
 
 function upgradeRequest(headers: Record<string, string> = {}): Request {
-  return new Request("https://example.test/v1/rooms/room-1/ws", {
+  return new Request("https://example.test/v1/custom-rooms/room-1/ws", {
     method: "GET",
     headers: {
       Upgrade: "websocket",
+      "Sec-WebSocket-Protocol": "flarelobby.v1",
       ...headers,
     },
   });
@@ -249,20 +211,18 @@ describe("RoomWebSocketHandler モジュール", () => {
       ),
     ).resolves.toMatchObject({ status: 404 });
 
-    const noRoom = new RoomWebSocketHandler(
-      createDeps({ getWebSocketRoomId: () => null }),
-      createEnv(),
-    );
-    await expect(noRoom.handleFetch(upgradeRequest())).resolves.toMatchObject({
+    await expect(
+      handler.handleFetch(
+        new Request("https://example.test/", upgradeRequest()),
+      ),
+    ).resolves.toMatchObject({
       status: 400,
     });
 
-    const noProtocol = new RoomWebSocketHandler(
-      createDeps({ hasWebSocketProtocol: () => false }),
-      createEnv(),
-    );
     await expect(
-      noProtocol.handleFetch(upgradeRequest()),
+      handler.handleFetch(
+        upgradeRequest({ "Sec-WebSocket-Protocol": "invalid" }),
+      ),
     ).resolves.toMatchObject({
       status: 400,
     });
@@ -312,17 +272,11 @@ describe("RoomWebSocketHandler モジュール", () => {
       noParticipant.handleFetch(upgradeRequest()),
     ).resolves.toMatchObject({ status: 401 });
 
-    const badRevision = new RoomWebSocketHandler(
-      createDeps({
-        readLastRevision: () => ({
-          ok: false as const,
-          error: new FlareLobbyError("INVALID_MESSAGE"),
-        }),
-      }),
-      createEnv(),
-    );
+    const badRevision = new RoomWebSocketHandler(createDeps(), createEnv());
     await expect(
-      badRevision.handleFetch(upgradeRequest()),
+      badRevision.handleFetch(
+        upgradeRequest({ "x-flarelobby-last-revision": "bad" }),
+      ),
     ).resolves.toMatchObject({
       status: 400,
     });
@@ -517,7 +471,7 @@ describe("RoomWebSocketHandler モジュール", () => {
     expect(setReady).toHaveBeenCalledWith(
       expect.objectContaining({
         participantId: "participant-1",
-        requestId: "request-1",
+        requestId: "websocket:principal-1:request-1",
         ready: true,
       }),
     );

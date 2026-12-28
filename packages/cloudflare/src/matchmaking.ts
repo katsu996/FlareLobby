@@ -1,4 +1,5 @@
 import { isJsonObject } from "./json.js";
+import { normalizeGatewayError } from "./gateway-error.js";
 import { FlareLobbyError } from "@flarelobby/core";
 import type {
   AnyFlareLobbyApp,
@@ -746,11 +747,11 @@ function parseMatchmakingRoute(pathname: string): MatchmakingRoute | null {
 function readRequestId(request: Request, body: JsonObject): string | null {
   const bodyValue = body["requestId"];
   const headerValue = request.headers.get("Idempotency-Key");
-  if (bodyValue !== undefined && !isNonEmptyString(bodyValue)) {
-    return null;
-  }
-  if (headerValue !== null && !isNonEmptyString(headerValue)) {
-    return null;
+  if (
+    (bodyValue !== undefined && !isNonEmptyString(bodyValue)) ||
+    (headerValue !== null && !isNonEmptyString(headerValue))
+  ) {
+    throw new FlareLobbyError("INVALID_PAYLOAD");
   }
   if (
     bodyValue !== undefined &&
@@ -860,12 +861,6 @@ function decodePathSegments(pathname: string): string[] | null {
   } catch {
     return null;
   }
-}
-
-function normalizeGatewayError(error: unknown): FlareLobbyError {
-  return error instanceof FlareLobbyError
-    ? error
-    : new FlareLobbyError("CONNECTION_FAILED");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
