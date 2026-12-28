@@ -1,33 +1,13 @@
 import { createFlareLobbyClient } from "@flarelobby/client";
-import type {
-  FlareLobbyClient,
-  HostRoom,
-  PlayerRoom,
-  Room,
-} from "@flarelobby/client";
-import type {
-  FlareLobbyApp,
-  MatchmakingPool,
-  RoomSnapshot,
-} from "@flarelobby/core";
+import type { FlareLobbyClient, Room } from "@flarelobby/client";
+import type { MatchmakingPool } from "@flarelobby/core";
 
-import { isMove, type Move } from "../../shared/rps-browser.js";
 import {
   createRpsSession,
-  setRankedMoveButtonsDisabled,
+  type RpsApp as DemoApp,
 } from "../../shared/rps-session.js";
 
-type DemoApp = FlareLobbyApp<
-  { map: "forest" | "desert" },
-  { name: string; playlist: string },
-  {
-    "rps.move": { move: Move };
-    "rps.ready": { ready: boolean };
-  }
->;
-
 type DemoClient = FlareLobbyClient<DemoApp>;
-type DemoPlayerRoom = PlayerRoom<DemoApp>;
 
 const RANKED_POOL = {
   id: "ranked-jp",
@@ -44,16 +24,6 @@ const customPanel = element<HTMLElement>("custom-panel");
 const rankedPanel = element<HTMLElement>("ranked-panel");
 const customRoomInfo = element<HTMLElement>("custom-room-info");
 const rankedRoomInfo = element<HTMLElement>("ranked-room-info");
-const customRoomId = element<HTMLElement>("custom-room-id");
-const rankedRoomId = element<HTMLElement>("ranked-room-id");
-const customInvitationCode = element<HTMLElement>("custom-invitation-code");
-const customState = element<HTMLElement>("custom-state");
-const customParticipants = element<HTMLUListElement>("custom-participants");
-const customConnection = element<HTMLElement>("custom-connection");
-const rankedConnection = element<HTMLElement>("ranked-connection");
-const customReady = element<HTMLButtonElement>("custom-ready");
-const customStart = element<HTMLButtonElement>("custom-start");
-const customMoveActions = element<HTMLElement>("custom-move-actions");
 const rankedJoin = element<HTMLButtonElement>("ranked-join");
 const notice = element<HTMLElement>("notice");
 const sessionPlayer = element<HTMLElement>("session-player");
@@ -62,21 +32,15 @@ let playerId = localStorage.getItem("flarelobby-demo-player") ?? "";
 let client: DemoClient | undefined;
 let activeRoom: Room<DemoApp> | undefined;
 let activeMode: "custom" | "ranked" | undefined;
-let roomUnsubscribers: Array<() => void> = [];
+
 const session = createRpsSession(
   () => client,
   () => activeRoom,
   RANKED_POOL,
   showError,
   setNotice,
+  displayPlayer,
 );
-const {
-  customMoves,
-  renderCustomResult,
-  refreshRating,
-  submitRankedMove,
-  startRankedPolling,
-} = session;
 
 const initialPlayerInput = element<HTMLInputElement>("player-input");
 if (playerId !== "") {
@@ -99,7 +63,7 @@ element<HTMLButtonElement>("show-custom").addEventListener("click", () => {
 });
 element<HTMLButtonElement>("show-ranked").addEventListener("click", () => {
   showMode("ranked");
-  void refreshRating();
+  void session.refreshRating();
 });
 element<HTMLButtonElement>("custom-back").addEventListener("click", () =>
   showMode(),
@@ -119,8 +83,6 @@ element<HTMLButtonElement>("ranked-leave").addEventListener(
   "click",
   () => void leaveRoom(),
 );
-customReady.addEventListener("click", () => void toggleReady());
-customStart.addEventListener("click", () => void startCustomMatch());
 rankedJoin.addEventListener("click", () => void joinRankedQueue());
 
 element<HTMLFormElement>("custom-create-form").addEventListener(
@@ -137,28 +99,6 @@ element<HTMLFormElement>("custom-join-form").addEventListener(
     void joinCustomRoom();
   },
 );
-
-for (const button of document.querySelectorAll<HTMLButtonElement>(
-  "[data-custom-move]",
-)) {
-  button.addEventListener("click", () => {
-    const move = button.dataset["customMove"];
-    if (isMove(move)) {
-      void submitCustomMove(move);
-    }
-  });
-}
-
-for (const button of document.querySelectorAll<HTMLButtonElement>(
-  "[data-ranked-move]",
-)) {
-  button.addEventListener("click", () => {
-    const move = button.dataset["rankedMove"];
-    if (isMove(move)) {
-      void submitRankedMove(move, false);
-    }
-  });
-}
 
 function startSession(value: string): void {
   client?.dispose();
@@ -179,7 +119,7 @@ function startSession(value: string): void {
   appScreen.classList.remove("hidden");
   showMode();
   setNotice("接続しました。対戦モードを選んでください。", "success");
-  void refreshRating();
+  void session.refreshRating();
 }
 
 function showMode(mode?: "custom" | "ranked"): void {
@@ -259,155 +199,10 @@ async function openRoom(
   }
   activeRoom = room;
   activeMode = mode;
-  roomUnsubscribers = [];
-  roomUnsubscribers.push(room.subscribe(renderRoom));
-  roomUnsubscribers.push(
-    room.onStatusChange((status) => {
-      const label = `通信状態: ${status}`;
-      if (mode === "custom") {
-        customConnection.textContent = label;
-      } else {
-        rankedConnection.textContent = label;
-      }
-    }),
-  );
-
-  const playerRoom = room as DemoPlayerRoom;
-  if (mode === "custom") {
-    roomUnsubscribers.push(
-      playerRoom.onMessage("rps.move", (message) => {
-        const move = message.payload.move;
-        const sender = message.sender?.participantId;
-        if (sender !== undefined && isMove(move)) {
-          customMoves.set(sender, move);
-          renderCustomResult();
-        }
-      }),
-    );
-  }
-
+  session.watchRoom(room);
   customRoomInfo.classList.toggle("hidden", mode !== "custom");
   rankedRoomInfo.classList.toggle("hidden", mode !== "ranked");
-  customMoveActions.classList.add("hidden");
-  renderRoom(room.snapshot);
-
-  if (mode === "ranked") {
-    const matchRoom = room.snapshot.room;
-    if (matchRoom.kind === "match") {
-      rankedRoomId.textContent = `Match ID: ${matchRoom.matchId}`;
-      setRankedMoveButtonsDisabled(false);
-      startRankedPolling(matchRoom.matchId);
-    }
-  }
   return true;
-}
-
-function renderRoom(snapshot: RoomSnapshot<DemoApp>): void {
-  const room = activeRoom;
-  if (room === undefined) {
-    return;
-  }
-
-  const ownParticipant = snapshot.participants.find(
-    (participant) => participant.id === room.participantId,
-  );
-  const ownReady = ownParticipant?.kind === "player" && ownParticipant.ready;
-  customReady.textContent = ownReady ? "準備を解除" : "準備する";
-  customReady.disabled = snapshot.state.status !== "waiting";
-  customStart.disabled =
-    room.role !== "host" ||
-    snapshot.state.status !== "waiting" ||
-    snapshot.participants.filter((participant) => participant.kind === "player")
-      .length < 2 ||
-    !snapshot.participants.every(
-      (participant) => participant.kind !== "player" || participant.ready,
-    );
-  customRoomId.textContent = `Room ID: ${snapshot.room.id}`;
-  customInvitationCode.textContent =
-    snapshot.room.kind === "custom" ? snapshot.room.invitationCode : "------";
-  customState.textContent = `Room状態: ${snapshot.state.status} / revision ${snapshot.revision}`;
-  customParticipants.replaceChildren(
-    ...snapshot.participants.map((participant) => {
-      const item = document.createElement("li");
-      const label = document.createElement("span");
-      label.textContent = `${displayPlayer(participant.player.id)}${participant.id === room.participantId ? "（自分）" : ""}`;
-      const state = document.createElement("span");
-      state.className = "small muted";
-      state.textContent =
-        participant.kind === "player"
-          ? participant.ready
-            ? "準備完了"
-            : "待機中"
-          : "観戦者";
-      item.appendChild(label);
-      item.appendChild(state);
-      return item;
-    }),
-  );
-
-  if (activeMode === "custom") {
-    const inProgress = snapshot.state.status === "in_progress";
-    customMoveActions.classList.toggle("hidden", !inProgress);
-  }
-}
-
-async function toggleReady(): Promise<void> {
-  const room = activeRoom as DemoPlayerRoom | undefined;
-  if (room === undefined || activeMode !== "custom") {
-    return;
-  }
-
-  const ownParticipant = room.snapshot.participants.find(
-    (participant) => participant.id === room.participantId,
-  );
-  if (ownParticipant?.kind !== "player") {
-    return;
-  }
-
-  try {
-    await room.setReady(!ownParticipant.ready, {
-      requestId: createRequestId("custom-ready"),
-    });
-  } catch (error) {
-    showError(error);
-  }
-}
-
-async function startCustomMatch(): Promise<void> {
-  const room = activeRoom;
-  if (room === undefined || room.role !== "host") {
-    return;
-  }
-
-  const host = room as HostRoom<DemoApp>;
-  customStart.disabled = true;
-  try {
-    await host.startMatch({ requestId: createRequestId("custom-start") });
-    setNotice("対戦開始。2人の手を選んでください。", "success");
-  } catch (error) {
-    showError(error);
-    renderRoom(room.snapshot);
-  }
-}
-
-async function submitCustomMove(move: Move): Promise<void> {
-  const room = activeRoom as DemoPlayerRoom | undefined;
-  if (room === undefined || activeMode !== "custom") {
-    return;
-  }
-
-  try {
-    await room.send(
-      "rps.move",
-      { move },
-      { requestId: createRequestId("custom-move") },
-    );
-    if (room !== activeRoom) return;
-    customMoves.set(room.participantId, move);
-    renderCustomResult();
-  } catch (error) {
-    showError(error);
-  }
 }
 
 async function leaveRoom(showNotice = true, logout = false): Promise<boolean> {
@@ -416,10 +211,6 @@ async function leaveRoom(showNotice = true, logout = false): Promise<boolean> {
   const mode = activeMode;
   activeRoom = undefined;
   activeMode = undefined;
-  for (const unsubscribe of roomUnsubscribers) {
-    unsubscribe();
-  }
-  roomUnsubscribers = [];
 
   customRoomInfo.classList.add("hidden");
   rankedRoomInfo.classList.add("hidden");

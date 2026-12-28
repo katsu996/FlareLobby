@@ -1,38 +1,55 @@
 import type {
   FlareLobbyClient,
   Room,
+  HostRoom,
   MatchmakingTicket,
 } from "@flarelobby/client";
-import type { AnyFlareLobbyApp, MatchmakingPool } from "@flarelobby/core";
+import type {
+  FlareLobbyApp,
+  MatchmakingPool,
+  RoomSnapshot,
+} from "@flarelobby/core";
 import {
   formatCustomResult,
+  isMove,
   MOVE_LABELS,
   pollRankedResult,
   type Move,
   type RpsResultResponse,
 } from "./rps-browser.js";
 
-export function setRankedMoveButtonsDisabled(disabled: boolean): void {
+export type RpsApp = FlareLobbyApp<
+  { map: "forest" | "desert" },
+  { name: string; playlist: string },
+  {
+    "rps.move": { move: Move };
+    "rps.ready": { ready: boolean };
+  }
+>;
+
+function setRankedMoveButtonsDisabled(disabled: boolean): void {
   for (const button of document.querySelectorAll<HTMLButtonElement>(
     "[data-ranked-move]",
   ))
     button.disabled = disabled;
 }
 
-export function createRpsSession<T extends AnyFlareLobbyApp>(
-  getClient: () => FlareLobbyClient<T> | undefined,
-  getRoom: () => Room<T> | undefined,
+export function createRpsSession(
+  getClient: () => FlareLobbyClient<RpsApp> | undefined,
+  getRoom: () => Room<RpsApp> | undefined,
   pool: MatchmakingPool,
   showError: (error: unknown) => void,
   setNotice: (message: string) => void,
+  displayPlayer: (id: string) => string,
   busy: () => boolean = () => false,
+  setBusy?: (value: boolean) => void,
 ) {
   const rankedStatus = document.getElementById("ranked-status")!;
   const rankedProgress = document.getElementById("ranked-progress")!;
   const rankedCancel = document.getElementById("ranked-cancel")!;
-  let pending: Promise<MatchmakingTicket<T>> | undefined;
+  let pending: Promise<MatchmakingTicket<RpsApp>> | undefined;
 
-  async function waitForRankedRoom(client: FlareLobbyClient<T>) {
+  async function waitForRankedRoom(client: FlareLobbyClient<RpsApp>) {
     if (pending) return;
     rankedCancel.classList.remove("hidden");
     rankedStatus.textContent = "チケットを作成しています…";
@@ -87,6 +104,194 @@ export function createRpsSession<T extends AnyFlareLobbyApp>(
   rankedResend.addEventListener("click", () => {
     if (selected !== undefined) void submitRankedMove(selected, true);
   });
+
+  const customRoomId = document.getElementById("custom-room-id")!;
+  const rankedRoomId = document.getElementById("ranked-room-id")!;
+  const customInvitationCode = document.getElementById(
+    "custom-invitation-code",
+  )!;
+  const customState = document.getElementById("custom-state")!;
+  const customParticipants = document.getElementById("custom-participants")!;
+  const customConnection = document.getElementById("custom-connection")!;
+  const rankedConnection = document.getElementById("ranked-connection")!;
+  const customReady = document.getElementById(
+    "custom-ready",
+  ) as HTMLButtonElement;
+  const customStart = document.getElementById(
+    "custom-start",
+  ) as HTMLButtonElement;
+  const customMoveActions = document.getElementById("custom-move-actions")!;
+  let subscriptions: Array<() => void> = [];
+  let sending = false;
+  let acting = false;
+  function renderControls() {
+    const room = getRoom();
+    const locked =
+      !room || room.connectionStatus !== "connected" || busy() || acting;
+    setRankedMoveButtonsDisabled(
+      locked || sending || room?.snapshot.room.kind !== "match",
+    );
+    if (room?.snapshot.room.kind !== "custom") return;
+    const { participants, state } = room.snapshot;
+    const players = participants.filter((p) => p.kind === "player");
+    customReady.disabled = locked || state.status !== "waiting";
+    customStart.disabled =
+      customReady.disabled ||
+      room.role !== "host" ||
+      players.length < 2 ||
+      !players.every((p) => p.ready);
+    for (const button of document.querySelectorAll<HTMLButtonElement>(
+      "[data-custom-move]",
+    ))
+      button.disabled = locked || state.status !== "in_progress";
+  }
+  function watchRoom(room: Room<RpsApp>) {
+    const custom = room.snapshot.room.kind === "custom";
+    const connection = custom ? customConnection : rankedConnection;
+    const update = () => {
+      connection.textContent = `通信状態: ${room.connectionStatus}`;
+      renderControls();
+    };
+    subscriptions.push(room.onStatusChange(update));
+    update();
+    if (custom) {
+      subscriptions.push(room.subscribe(renderRoom));
+      subscriptions.push(
+        room.onMessage("rps.move", (message) => {
+          const sender = message.sender?.participantId;
+          if (sender !== undefined && isMove(message.payload.move)) {
+            customMoves.set(sender, message.payload.move);
+            renderCustomResult();
+          }
+        }),
+      );
+      renderRoom(room.snapshot);
+      renderCustomResult();
+    } else if (room.snapshot.room.kind === "match") {
+      rankedRoomId.textContent = `Match ID: ${room.snapshot.room.matchId}`;
+      startRankedPolling(room.snapshot.room.matchId);
+    }
+  }
+  function renderRoom(snapshot: RoomSnapshot<RpsApp>): void {
+    const room = getRoom();
+    if (room === undefined) {
+      return;
+    }
+
+    const ownParticipant = snapshot.participants.find(
+      (participant) => participant.id === room.participantId,
+    );
+    const ownReady = ownParticipant?.kind === "player" && ownParticipant.ready;
+    customReady.textContent = ownReady ? "準備を解除" : "準備する";
+    const playerCount = snapshot.participants.filter(
+      (participant) => participant.kind === "player",
+    ).length;
+    renderControls();
+    customRoomId.textContent = `Room ID: ${snapshot.room.id}`;
+    customInvitationCode.textContent =
+      snapshot.room.kind === "custom" ? snapshot.room.invitationCode : "------";
+    customState.textContent = `Room状態: ${snapshot.state.status} / revision ${snapshot.revision} / 参加 ${playerCount}人`;
+    customParticipants.replaceChildren(
+      ...snapshot.participants.map((participant) => {
+        const item = document.createElement("li");
+        const label = document.createElement("span");
+        label.textContent = `${displayPlayer(participant.player.id)}${participant.id === room.participantId ? "（自分）" : ""}`;
+        const state = document.createElement("span");
+        state.className = "small muted";
+        state.textContent =
+          participant.kind === "player"
+            ? participant.ready
+              ? "準備完了"
+              : "待機中"
+            : "観戦者";
+        item.appendChild(label);
+        item.appendChild(state);
+        return item;
+      }),
+    );
+
+    customMoveActions.classList.toggle(
+      "hidden",
+      snapshot.state.status !== "in_progress",
+    );
+  }
+  async function performCustomAction(action: "ready" | "start" | Move) {
+    const room = getRoom();
+    if (
+      !room ||
+      room.snapshot.room.kind !== "custom" ||
+      room.role === "spectator" ||
+      acting ||
+      busy() ||
+      room.connectionStatus !== "connected"
+    )
+      return;
+    acting = true;
+    setBusy?.(true);
+    renderControls();
+    try {
+      if (action === "ready") {
+        const own = room.snapshot.participants.find(
+          (p) => p.id === room.participantId,
+        );
+        if (own?.kind === "player")
+          await room.setReady(!own.ready, {
+            requestId: `custom-ready-${crypto.randomUUID()}`,
+          });
+      } else if (action === "start") {
+        if (room.role !== "host") return;
+        await (room as HostRoom<RpsApp>).startMatch({
+          requestId: `custom-start-${crypto.randomUUID()}`,
+        });
+        if (room === getRoom())
+          setNotice("対戦開始。2人の手を選んでください。");
+      } else {
+        await room.send(
+          "rps.move",
+          { move: action },
+          { requestId: `custom-move-${crypto.randomUUID()}` },
+        );
+        if (room !== getRoom()) return;
+        customMoves.set(room.participantId, action);
+        renderCustomResult();
+      }
+    } catch (error) {
+      if (room === getRoom()) showError(error);
+    } finally {
+      acting = false;
+      setBusy?.(false);
+      renderControls();
+    }
+  }
+  customReady.addEventListener(
+    "click",
+    () => void performCustomAction("ready"),
+  );
+  customStart.addEventListener(
+    "click",
+    () => void performCustomAction("start"),
+  );
+  for (const button of document.querySelectorAll<HTMLButtonElement>(
+    "[data-custom-move]",
+  )) {
+    button.addEventListener("click", () => {
+      const move = button.dataset["customMove"];
+      if (isMove(move)) {
+        void performCustomAction(move);
+      }
+    });
+  }
+
+  for (const button of document.querySelectorAll<HTMLButtonElement>(
+    "[data-ranked-move]",
+  )) {
+    button.addEventListener("click", () => {
+      const move = button.dataset["rankedMove"];
+      if (isMove(move)) {
+        void submitRankedMove(move, false);
+      }
+    });
+  }
 
   function renderCustomResult(): void {
     const room = getRoom();
@@ -146,7 +351,15 @@ export function createRpsSession<T extends AnyFlareLobbyApp>(
     const client = getClient();
     const handle = getRoom();
     const room = handle?.snapshot.room;
-    if (!client || room?.kind !== "match" || busy()) return;
+    if (
+      !client ||
+      room?.kind !== "match" ||
+      busy() ||
+      sending ||
+      handle?.connectionStatus !== "connected"
+    )
+      return;
+    sending = true;
     selected = move;
     setRankedMoveButtonsDisabled(true);
     try {
@@ -165,7 +378,10 @@ export function createRpsSession<T extends AnyFlareLobbyApp>(
     } catch (error) {
       if (getRoom() === handle) showError(error);
     } finally {
-      if (getRoom() === handle) setRankedMoveButtonsDisabled(false);
+      if (getRoom() === handle) {
+        sending = false;
+        renderControls();
+      }
     }
   }
 
@@ -195,6 +411,9 @@ export function createRpsSession<T extends AnyFlareLobbyApp>(
     }
     if (getRoom() !== room) return false;
     stopPolling?.();
+    for (const unsubscribe of subscriptions) unsubscribe();
+    subscriptions = [];
+    sending = false;
     selected = undefined;
     customMoves.clear();
     return true;
@@ -203,11 +422,9 @@ export function createRpsSession<T extends AnyFlareLobbyApp>(
   return {
     waitForRankedRoom,
     cancelRankedQueue,
-    customMoves,
-    renderCustomResult,
+    watchRoom,
+    renderControls,
     refreshRating,
-    submitRankedMove,
-    startRankedPolling,
     leaveRoom,
   };
 }

@@ -116,7 +116,10 @@ function roomSnapshot(kind: "custom" | "match", status = "waiting") {
 }
 
 function createRoom(kind: "custom" | "match") {
-  const snapshot = roomSnapshot(kind, kind === "match" ? "active" : "waiting");
+  const snapshot = roomSnapshot(
+    kind,
+    kind === "match" ? "in_progress" : "waiting",
+  );
   let moveListener:
     | ((message: {
         payload: { move: string };
@@ -126,6 +129,7 @@ function createRoom(kind: "custom" | "match") {
   return {
     snapshot,
     participantId: "demo:alice",
+    connectionStatus: "connected",
     role: kind === "custom" ? "host" : "player",
     closed: false,
     subscribe: vi.fn(() => () => {}),
@@ -141,7 +145,7 @@ function createRoom(kind: "custom" | "match") {
       snapshot.participants[0]!.ready = true;
     }),
     startMatch: vi.fn(async () => {
-      snapshot.state.status = "active";
+      snapshot.state.status = "in_progress";
     }),
     send: vi.fn(async () => {
       moveListener?.({
@@ -246,7 +250,16 @@ describe("ローカルデモのブラウザUI", () => {
     await element("custom-create-form").fire("submit");
     expect(client.createCustomRoom).toHaveBeenCalledOnce();
     expect(element("custom-room-id").textContent).toContain("room-1");
+    const [statusChanged] = customRoom.onStatusChange.mock.calls[0]!;
+    customRoom.connectionStatus = "reconnecting";
+    statusChanged("reconnecting");
+    expect(element("custom-ready").disabled).toBe(true);
+    customRoom.connectionStatus = "connected";
+    statusChanged("connected");
+    expect(element("custom-ready").disabled).toBe(false);
+    expect(element("custom-start").disabled).toBe(true);
     await element("custom-ready").fire("click");
+    expect(element("custom-start").disabled).toBe(false);
     await element("custom-start").fire("click");
     await customMoveButtons[0]!.fire("click");
     await customMoveButtons[1]!.fire("click");
