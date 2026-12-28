@@ -779,7 +779,6 @@ class MatchmakingTicketImpl<
       )
     )
       return;
-    this.reconnect.reset();
     this.setConnectionStatus("connected");
     /* v8 ignore next -- 確立と購読は同一タスクで連続するため、直後の停止は起きない防御です。 */
     if (this.stopped) {
@@ -819,6 +818,7 @@ class MatchmakingTicketImpl<
     // 数値の飛びは正常です。最後に適用した値より新しいイベントだけを受け付け、
     // 再接続時はその値を `after` へ渡して同じチケットの履歴を再取得します。
     this.lastSequence = parsed.sequence;
+    this.reconnect.progress();
     this.inlineConnection = parsed.connection ?? this.inlineConnection;
     this.applyTicket(parsed.ticket, parsed.sequence, parsed);
   }
@@ -933,8 +933,12 @@ class MatchmakingTicketImpl<
       return;
     }
 
+    let pending: Promise<PlayerRoom<TApp>> | undefined;
     try {
-      const room = await this.ensureMatchRoom();
+      pending = this.ensureMatchRoom();
+      const room = await pending;
+      if (pending !== this.roomPromise) return;
+      delete this.roomAbort;
       const waiters = [...this.waiters];
       for (const waiter of waiters) {
         this.removeWaiter(waiter);
@@ -943,9 +947,12 @@ class MatchmakingTicketImpl<
         }
       }
     } catch (error) {
+      if (pending !== this.roomPromise) return;
+      this.roomPromise = undefined;
+      delete this.roomAbort;
       this.rejectWaiters(normalizeClientError(error));
     } finally {
-      this.onTerminal?.();
+      if (!this.roomAbort) this.onTerminal?.();
     }
   }
 
@@ -973,11 +980,7 @@ class MatchmakingTicketImpl<
           this.roomReconnectOptions,
         ),
       )
-      .then((room) => room as PlayerRoom<TApp>)
-      .catch((error) => {
-        this.roomPromise = undefined;
-        throw normalizeClientError(error);
-      });
+      .then((room) => room as PlayerRoom<TApp>);
 
     return this.roomPromise;
   }
@@ -1011,6 +1014,11 @@ class MatchmakingTicketImpl<
 
     if (this.status === "creating" || this.status === "waiting") {
       await this.cancel();
+    } else if (this.roomAbort) {
+      const pending = this.roomAbort;
+      delete this.roomAbort;
+      this.roomPromise = undefined;
+      pending.abort();
     }
   }
 

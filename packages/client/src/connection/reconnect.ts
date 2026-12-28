@@ -110,7 +110,8 @@ export class EventReconnect {
     },
   ) {}
 
-  reset(): void {
+  // 開通だけでは同じ壊れた履歴を再生し続けるため、新しい sequence を受け取って初めて戻す。
+  progress(): void {
     this.attempt = 0;
   }
 
@@ -147,7 +148,6 @@ export class EventReconnect {
     this.attempt++;
     try {
       await this.target.connect();
-      this.reset();
     } catch (error) {
       this.schedule(normalizeClientError(error));
     }

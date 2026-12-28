@@ -1,6 +1,6 @@
 import { FlareLobbyError } from "@flarelobby/core";
 import { normalizeGatewayError } from "./gateway-error.js";
-import type { RoomCreationRequest } from "./room/RoomTypes.js";
+import type { RoomCreationRequest, RoomJoinRequest } from "./room/RoomTypes.js";
 import type {
   AnyFlareLobbyApp,
   AppRoomSettings,
@@ -14,7 +14,7 @@ import type {
 } from "@flarelobby/core";
 
 import { encodeBase64Url } from "./base64url.js";
-import { isJsonObject } from "./json.js";
+import { isJsonObject, isNonEmptyString } from "./json.js";
 import { consumeRoomCreationRateLimit } from "./config.js";
 import {
   registerCustomRoomInvitation,
@@ -39,14 +39,12 @@ import {
 import type {
   RoomInitializationOptions,
   RoomJoinMethod,
-  RoomParticipantJoinResult,
+  RoomParticipantJoinOptions,
   RoomParticipantLeaveOptions,
   RoomParticipantLeaveResult,
   RoomProcessedCommand,
-  RoomProcessedCommandOptions,
   RoomParticipantRole,
 } from "./room.js";
-import type { FlareLobbyObservabilityContext } from "./observability.js";
 
 const CUSTOM_ROOM_CREATE_COMMAND = "custom_room.create";
 const CUSTOM_ROOM_JOIN_COMMAND = "custom_room.join";
@@ -192,19 +190,13 @@ interface CustomRoomGatewayStub {
     options: RoomInitializationOptions,
     creation: RoomCreationRequest,
   ): Promise<RoomProcessedCommand | null>;
-  join(options: {
-    readonly gatewayPrincipal: AuthenticatedGatewayRequest["gatewayPrincipal"];
-    readonly role: RoomParticipantRole;
-    readonly invitationCode?: string;
-    readonly password?: string;
-    readonly observability?: FlareLobbyObservabilityContext;
-  }): Promise<RoomParticipantJoinResult>;
+  joinCustomRoom(
+    options: RoomParticipantJoinOptions,
+    request: RoomJoinRequest,
+  ): Promise<RoomProcessedCommand>;
   leave(
     options: RoomParticipantLeaveOptions,
   ): Promise<RoomParticipantLeaveResult>;
-  recordProcessedCommand(
-    options: RoomProcessedCommandOptions,
-  ): Promise<RoomProcessedCommand>;
 }
 
 /** `POST /v1/custom-rooms` を処理します。 */
@@ -427,67 +419,36 @@ export async function joinCustomRoom<
       authenticatedRequest.observability ?? readObservabilityContext(request),
       input.requestId,
     );
-    const existing = await room.getProcessedCommand(requestId);
-
-    if (existing !== null) {
-      const restored = restoreExistingJoinResult<TApp>(
-        existing,
-        roomId,
+    const stored = await room.joinCustomRoom(
+      {
+        gatewayPrincipal: authenticatedRequest.gatewayPrincipal,
+        role: input.role,
+        ...(input.invitationCode === null
+          ? {}
+          : { invitationCode: input.invitationCode }),
+        ...(input.password === null ? {} : { password: input.password }),
+        observability,
+      },
+      {
+        requestId,
         payload,
-      );
-      if (!restored.ok) return restored;
-      return {
-        ok: true,
-        value: await refreshReplayToken(
-          room,
-          restored.value,
-          authenticatedRequest,
-          env.FLARE_LOBBY_TOKEN_SECRET,
-          configuration.customRooms.joinTokenTtlMs,
-        ),
-      };
-    }
-
-    const joined = await room.join({
-      gatewayPrincipal: authenticatedRequest.gatewayPrincipal,
-      role: input.role,
-      ...(input.invitationCode === null
-        ? {}
-        : { invitationCode: input.invitationCode }),
-      ...(input.password === null ? {} : { password: input.password }),
-      observability,
-    });
-    const joinTokenTtlMs =
-      configuration.customRooms.joinTokenTtlMs ?? DEFAULT_JOIN_TOKEN_TTL_MS;
-    const joinToken = await issueJoinToken(env.FLARE_LOBBY_TOKEN_SECRET, {
-      principal: authenticatedRequest.principal,
-      roomId,
-      role: joined.role,
-      participantId: joined.participantId,
-      expiresAt: Date.now() + joinTokenTtlMs,
-    });
-
-    /* istanbul ignore next -- 有効な環境では署名発行は失敗しないため到達不能な防御です。 */
-    if (!joinToken.ok) {
-      return joinToken;
-    }
-
-    const result: CustomRoomJoinResult<TApp> = {
-      roomId,
-      participantId: joined.participantId,
-      role: joined.role,
-      joinToken: joinToken.value,
-      websocketUrl: createWebSocketUrl(request, roomId),
-      snapshot: joined.snapshot as RoomSnapshot<TApp>,
+        websocketUrl: createWebSocketUrl(request, roomId),
+        joinTokenTtlMs:
+          configuration.customRooms.joinTokenTtlMs ?? DEFAULT_JOIN_TOKEN_TTL_MS,
+      },
+    );
+    const restored = restoreExistingJoinResult<TApp>(stored, roomId, payload);
+    if (!restored.ok) return restored;
+    return {
+      ok: true,
+      value: await refreshReplayToken(
+        room,
+        restored.value,
+        authenticatedRequest,
+        env.FLARE_LOBBY_TOKEN_SECRET,
+        configuration.customRooms.joinTokenTtlMs,
+      ),
     };
-    const stored = await room.recordProcessedCommand({
-      requestId,
-      command: CUSTOM_ROOM_JOIN_COMMAND,
-      payload,
-      result: toJsonObject(result),
-    });
-
-    return parseJoinResult<TApp>(stored.result);
   } catch (error) {
     return {
       ok: false,
@@ -1307,28 +1268,6 @@ function parseCreationResult<TApp extends AnyFlareLobbyApp>(
     ok: true,
     value: value as unknown as CustomRoomCreationResult<TApp>,
   };
-}
-
-function toJsonObject(value: unknown): JsonObject {
-  let parsed: unknown;
-
-  try {
-    parsed = JSON.parse(JSON.stringify(value));
-  } catch {
-    /* istanbul ignore next -- JSON 由来の値のみ扱うため、循環参照等は起きない防御です。 */
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-
-  if (!isJsonObject(parsed)) {
-    /* istanbul ignore next -- JSON オブジェクトのみ渡すため、他形式は起きない防御です。 */
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-
-  return parsed;
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
 }
 
 function isPositiveSafeInteger(value: unknown): value is number {

@@ -4,6 +4,7 @@ import type {
   FlareLobbyApp,
   MatchmakingPool,
   MatchmakingSearchPolicy,
+  RoomSnapshot,
 } from "@flarelobby/core";
 import {
   FlareLobbyError,
@@ -18,6 +19,8 @@ import type {
   RateLimitDurableObject,
   RoomDurableObject,
 } from "./durable-objects.js";
+import { isNonEmptyString } from "./json.js";
+import { ROOM_HOST_ALLOWED_HEADER } from "./room/RoomConstants.js";
 import { resolveRatingConfiguration } from "./rating.js";
 import type { RatingConfiguration } from "./rating.js";
 import type { MatchmakingMatchRoomOptions } from "./match-pool.js";
@@ -67,6 +70,7 @@ import {
 } from "./room-constants.js";
 import {
   authenticateGatewayRequest,
+  authorizePrincipal,
   createErrorResponse,
   createRateLimitError,
   readWebSocketJoinToken,
@@ -586,8 +590,29 @@ async function upgradeCustomRoomWebSocket<
 
   try {
     const headers = new Headers(request.headers);
-    // Hibernation 後の Handler でも設定値を復元できるよう、接続 attachment
-    // へ保存する小さい数値だけを Gateway から DO へ渡します。
+    const room = env.FLARE_LOBBY_ROOMS.getByName(roomId);
+    // クライアントの同名ヘッダーは信用しない。主体は検証済みトークンと Room の所属から復元する。
+    headers.delete(ROOM_HOST_ALLOWED_HEADER);
+    if (
+      claims.value.role === "player" &&
+      configuration.authorization?.authorizeHostOperation
+    ) {
+      const snapshot = (await room.getSnapshot()) as RoomSnapshot | null;
+      const participant = snapshot?.participants.find(
+        (p) => p.id === claims.value.participantId,
+      );
+      if (snapshot?.room.kind === "custom" && participant?.kind === "player") {
+        const grant = await authorizePrincipal(
+          Object.freeze({
+            id: claims.value.principalId,
+            playerId: participant.player.id,
+          }),
+          configuration.authorization,
+          { operation: "host_operation", roomId },
+        );
+        if (grant.ok) headers.set(ROOM_HOST_ALLOWED_HEADER, "1");
+      }
+    }
     headers.set(
       "x-flarelobby-websocket-message-bytes",
       String(configuration.inputLimits.maxWebSocketMessageBytes),
@@ -601,7 +626,6 @@ async function upgradeCustomRoomWebSocket<
       claims.value.purpose === "resume" ? "room.reconnect" : "room.connect",
     );
 
-    const room = env.FLARE_LOBBY_ROOMS.getByName(roomId);
     return await room.fetch(new Request(request, { headers }));
   } catch {
     /* istanbul ignore next -- DO 通信基盤の障害時のみ到達するため、通常テストでは起きない防御です。 */
@@ -1036,10 +1060,6 @@ function isPositiveInteger(value: unknown): value is number {
 
 function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
 }
 
 function normalizeRatingConfiguration(

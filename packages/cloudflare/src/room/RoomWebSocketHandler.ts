@@ -38,6 +38,7 @@ import {
   ROOM_WEBSOCKET_ATTACHMENT_VERSION,
   DEFAULT_WEBSOCKET_MESSAGE_BYTES,
   DEFAULT_WEBSOCKET_MESSAGE_LIMIT,
+  ROOM_HOST_ALLOWED_HEADER,
   ROOM_WEBSOCKET_MESSAGE_BYTES_HEADER,
   ROOM_WEBSOCKET_MESSAGE_LIMIT_HEADER,
 } from "./RoomConstants.js";
@@ -283,6 +284,7 @@ export class RoomWebSocketHandler {
           connectedAt,
           resumeId,
           connectionGeneration,
+          hostAllowed: request.headers.get(ROOM_HOST_ALLOWED_HEADER) === "1",
           maxWebSocketMessageBytes: readPositiveHeader(
             request.headers.get(ROOM_WEBSOCKET_MESSAGE_BYTES_HEADER),
             DEFAULT_WEBSOCKET_MESSAGE_BYTES,
@@ -522,6 +524,18 @@ export class RoomWebSocketHandler {
       requestPayload: command.payload,
     } as const;
 
+    if (
+      !attachment.hostAllowed &&
+      [
+        ROOM_UPDATE_SETTINGS_COMMAND,
+        ROOM_TRANSFER_HOST_COMMAND,
+        ROOM_KICK_COMMAND,
+        ROOM_START_MATCH_COMMAND,
+        ROOM_CLOSE_COMMAND,
+      ].includes(command.command)
+    ) {
+      throw new FlareLobbyError("FORBIDDEN");
+    }
     switch (command.command) {
       case "room.renew_join_token": {
         const connection = this.deps.persistence.readRoomConnection(

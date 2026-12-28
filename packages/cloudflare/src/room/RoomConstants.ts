@@ -18,6 +18,7 @@ export const GAME_MESSAGE_EVENT = "game.message";
 export const ROOM_WEBSOCKET_ATTACHMENT_VERSION = 1 as const;
 export const DEFAULT_WEBSOCKET_MESSAGE_BYTES = 8 * 1024;
 export const DEFAULT_WEBSOCKET_MESSAGE_LIMIT = 60;
+export const ROOM_HOST_ALLOWED_HEADER = "x-flarelobby-host-allowed";
 export const ROOM_WEBSOCKET_MESSAGE_BYTES_HEADER =
   "x-flarelobby-websocket-message-bytes";
 export const ROOM_WEBSOCKET_MESSAGE_LIMIT_HEADER =

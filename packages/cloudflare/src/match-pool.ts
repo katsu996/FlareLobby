@@ -110,7 +110,9 @@ export class MatchPoolDurableObject
     );
 
     this.ctx.blockConcurrencyWhile(async () => {
-      migrateMatchPoolSchema(this.ctx.storage.sql);
+      this.ctx.storage.transactionSync(() =>
+        migrateMatchPoolSchema(this.ctx.storage.sql),
+      );
       // 旧版が候補探索中に中断し Alarm が未登録のまま残した待機も回収する。
       if (
         this.ctx.storage.sql
@@ -158,26 +160,13 @@ export class MatchPoolDurableObject
             });
           }
 
-          if (
+          const searchChanged =
             normalized.searchPolicyProvided &&
-            existing.searchPolicyJson !== normalized.searchPolicyJson
-          ) {
-            this.ctx.storage.sql.exec(
-              `UPDATE flarelobby_matchmaking_pools
-           SET search_policy_json = ?, revision = revision + 1
-           WHERE singleton_id = 1`,
-              normalized.searchPolicyJson,
-            );
-            this.search.searchAndReserveCandidatesAt(Date.now());
-            await this.settlement.processPendingMatches({
-              observability: context,
-            });
-          }
-
-          if (
+            existing.searchPolicyJson !== normalized.searchPolicyJson;
+          const roomChanged =
             normalized.matchRoomProvided &&
-            existing.matchRoomJson !== normalized.matchRoomJson
-          ) {
+            existing.matchRoomJson !== normalized.matchRoomJson;
+          if (roomChanged) {
             const pendingIntentCount = this.ctx.storage.sql
               .exec<{ count: number }>(
                 `SELECT COUNT(*) AS count
@@ -192,13 +181,23 @@ export class MatchPoolDurableObject
                   "成立処理中の Match Pool の Room 設定は変更できません。",
               });
             }
-
-            this.ctx.storage.sql.exec(
-              `UPDATE flarelobby_matchmaking_pools
-           SET match_room_json = ?, revision = revision + 1
-           WHERE singleton_id = 1`,
-              normalized.matchRoomJson,
-            );
+          }
+          if (searchChanged || roomChanged) {
+            this.ctx.storage.transactionSync(() => {
+              this.ctx.storage.sql.exec(
+                `UPDATE flarelobby_matchmaking_pools SET search_policy_json = ?, match_room_json = ?, revision = revision + 1 WHERE singleton_id = 1`,
+                searchChanged
+                  ? normalized.searchPolicyJson
+                  : existing.searchPolicyJson,
+                roomChanged ? normalized.matchRoomJson : existing.matchRoomJson,
+              );
+              if (searchChanged)
+                this.search.searchAndReserveCandidatesAt(Date.now());
+            });
+            if (searchChanged)
+              await this.settlement.processPendingMatches({
+                observability: context,
+              });
           }
 
           return toPool(existing);

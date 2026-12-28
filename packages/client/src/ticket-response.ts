@@ -1,7 +1,6 @@
 import {
   FlareLobbyError,
   type AnyFlareLobbyApp,
-  type MatchmakingTicketStatus,
   type Timestamp,
 } from "@flarelobby/core";
 import { deepFreeze, isNonEmptyString, isRecord } from "./internal.js";
@@ -113,7 +112,6 @@ function parseTicketSafely<TApp extends AnyFlareLobbyApp>(
   if (
     !isRecord(value) ||
     !isNonEmptyString(value["id"]) ||
-    !isMatchmakingTicketStatus(value["status"]) ||
     !isRecord(value["pool"]) ||
     !isNonEmptyString(value["pool"]["id"]) ||
     !isNonEmptyString(value["pool"]["gameId"]) ||
@@ -125,12 +123,12 @@ function parseTicketSafely<TApp extends AnyFlareLobbyApp>(
     !isRecord(value["rating"]) ||
     !isNonEmptyString(value["rating"]["playerId"]) ||
     !isNonEmptyString(value["rating"]["poolId"]) ||
-    !isFiniteNumber(value["rating"]["value"]) ||
+    !isFiniteNonNegativeNumber(value["rating"]["value"]) ||
     !isNonEmptyString(value["createdAt"]) ||
     !isNonEmptyString(value["region"]) ||
     !isNonEmptyString(value["inputMethod"]) ||
     !isRecord(value["searchAttributes"]) ||
-    !isNonEmptyString(value["expiresAt"])
+    !isTimestamp(value["expiresAt"])
   ) {
     return null;
   }
@@ -142,8 +140,71 @@ function parseTicketSafely<TApp extends AnyFlareLobbyApp>(
     return null;
   }
 
-  if (value["status"] === "waiting" && !isNonEmptyString(value["queuedAt"])) {
-    return null;
+  const pool = value["pool"];
+  const ticketId = value["id"];
+  const samePool = (other: unknown) =>
+    isRecord(other) &&
+    ["id", "gameId", "seasonId", "mode", "region"].every(
+      (key) => other[key] === pool[key],
+    );
+  const validCandidate = (candidate: unknown) => {
+    if (!isRecord(candidate)) return false;
+    const ids = candidate["ticketIds"];
+    return (
+      isNonEmptyString(candidate["id"]) &&
+      isTimestamp(candidate["createdAt"]) &&
+      samePool(candidate["pool"]) &&
+      Array.isArray(ids) &&
+      ids.length === 2 &&
+      ids.every(isNonEmptyString) &&
+      ids[0] !== ids[1] &&
+      ids.includes(ticketId)
+    );
+  };
+  switch (value["status"]) {
+    case "creating":
+      break;
+    case "waiting":
+      if (!isTimestamp(value["queuedAt"])) return null;
+      break;
+    case "reserved":
+      if (
+        !isTimestamp(value["reservedAt"]) ||
+        !validCandidate(value["candidate"])
+      )
+        return null;
+      break;
+    case "matched": {
+      const result = value["result"];
+      if (
+        !isTimestamp(value["matchedAt"]) ||
+        !isRecord(result) ||
+        !isTimestamp(result["createdAt"]) ||
+        !isNonEmptyString(result["matchId"]) ||
+        !validCandidate(result["candidate"])
+      )
+        return null;
+      const room = result["room"];
+      if (
+        !isRecord(room) ||
+        room["kind"] !== "match" ||
+        room["matchId"] !== result["matchId"] ||
+        !isNonEmptyString(room["id"]) ||
+        !samePool(room["pool"]) ||
+        !isRecord(room["settings"]) ||
+        !isRecord(room["metadata"])
+      )
+        return null;
+      break;
+    }
+    case "cancelled":
+      if (!isTimestamp(value["cancelledAt"])) return null;
+      break;
+    case "expired":
+      if (!isTimestamp(value["expiredAt"])) return null;
+      break;
+    default:
+      return null;
   }
 
   const players = value["players"];
@@ -202,15 +263,6 @@ function isNonNegativeSafeInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && typeof value === "number" && value >= 0;
 }
 
-function isMatchmakingTicketStatus(
-  value: unknown,
-): value is MatchmakingTicketStatus {
-  return (
-    value === "creating" ||
-    value === "waiting" ||
-    value === "reserved" ||
-    value === "matched" ||
-    value === "cancelled" ||
-    value === "expired"
-  );
+function isTimestamp(value: unknown): boolean {
+  return isNonEmptyString(value) && Number.isFinite(Date.parse(value));
 }

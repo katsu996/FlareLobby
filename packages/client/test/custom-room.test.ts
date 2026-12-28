@@ -578,6 +578,10 @@ describe("@flarelobby/client custom room API", () => {
 
     expect(FakeWebSocket.instances).toHaveLength(4);
     expect(room.connectionStatus).toBe("connected");
+    FakeWebSocket.instances[3]?.receive(badEvents[0]);
+    await flushAsync();
+    expect(FakeWebSocket.instances).toHaveLength(4);
+    expect(room.connectionStatus).toBe("disconnected");
   });
 
   it("resumeToken を保持し、再接続時に lastRevision を添えて再開する", async () => {

@@ -1,4 +1,4 @@
-import { env, runInDurableObject } from "cloudflare:test";
+import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -13,7 +13,7 @@ import type {
   RoomInitializationOptions,
   RoomScheduledOperation,
 } from "../src/index.js";
-import type { Participant } from "@flarelobby/core";
+import type { Participant, RoomSnapshot } from "@flarelobby/core";
 
 const testLobby = defineFlareLobby({
   customRooms: {
@@ -28,6 +28,7 @@ const testLobby = defineFlareLobby({
     return { id, playerId: `${id}-player` };
   },
   authorization: {
+    authorizeHostOperation: () => true,
     authorizeJoin: () => true,
     authorizeSpectate: () => true,
   },
@@ -312,6 +313,64 @@ async function closeSocket(webSocket: WebSocket): Promise<void> {
 }
 
 describe("Room Hibernation WebSocket", () => {
+  it.each(["missing", "deny", "throw"])(
+    "ホスト本人でも Hook が %s ならヘッダーにかかわらず拒否する",
+    async (mode) => {
+      const id = crypto.randomUUID();
+      const owner = await createRoom(id);
+      const hook = vi.fn(() => {
+        if (mode === "throw") throw new Error("deny");
+        return false;
+      });
+      const worker = defineFlareLobby({
+        customRooms: { maxPlayers: 4, maxSpectators: 2, defaultSettings: {} },
+        matchmakingPools: [],
+        authenticate: () => null,
+        inputLimits: {
+          maxHttpRequestBytes: 16384,
+          maxWebSocketMessageBytes: 8192,
+          maxMessagesPerMinute: 60,
+          maxRoomCreationsPerMinute: 10,
+        },
+        authorization:
+          mode === "missing" ? {} : { authorizeHostOperation: hook },
+      }).createGatewayWorker<Env>();
+      const request = createWebSocketRequest(owner.roomId, owner.joinToken);
+      request.headers.set("x-flarelobby-host-allowed", "1");
+      const response = await worker.fetch(
+        request as unknown as Parameters<typeof worker.fetch>[0],
+        env,
+        {} as ExecutionContext,
+      );
+      const socket = registerSocketInbox(response.webSocket!);
+      await waitForMessage(socket);
+      await evictDurableObject(env.FLARE_LOBBY_ROOMS.getByName(owner.roomId));
+      if (mode !== "missing")
+        expect(hook).toHaveBeenCalledWith({
+          operation: "host_operation",
+          roomId: owner.roomId,
+          principal: { id, playerId: `${id}-player` },
+        });
+      for (const command of [
+        "room.update_settings",
+        "room.transfer_host",
+        "room.kick",
+        "room.start_match",
+        "room.close",
+      ]) {
+        sendCommand(socket, command, {});
+        await expect(waitForMessage(socket)).resolves.toMatchObject({
+          kind: "failure",
+          error: { code: "FORBIDDEN" },
+        });
+      }
+      const snapshot = (await env.FLARE_LOBBY_ROOMS.getByName(
+        owner.roomId,
+      ).getSnapshot()) as RoomSnapshot | null;
+      expect(snapshot?.state.status).toBe("waiting");
+      await closeSocket(socket);
+    },
+  );
   it("参加済み接続へ状態変更を配信し、別 Room へ漏らさず、主体を復元する", async () => {
     const owner = await createRoom();
     const player = await joinRoom(owner.roomId);
@@ -343,6 +402,7 @@ describe("Room Hibernation WebSocket", () => {
         expect(sockets[0]?.deserializeAttachment()).toMatchObject({
           roomId: owner.roomId,
           participantId: expect.any(String),
+          hostAllowed: true,
           role: "player",
           connectedAt: expect.any(String),
           resumeId: expect.any(String),

@@ -1,5 +1,6 @@
 import {
   normalizeMatchmakingSearchPolicy,
+  shouldContinueMatchmakingSearch,
   normalizeMatchmakingPoolSizes,
   selectMatchCandidates,
 } from "@flarelobby/core";
@@ -474,10 +475,14 @@ export function simulateMatchmaking(
       });
     }
     // Match Pool の Alarm と同じく、上限到達時だけ tick の間にも再探索する。
-    continueSearchAt =
-      selected.length === searchPolicy.maxMatchesPerSearch && waiting.size >= 2
-        ? timeMs + 1
-        : Infinity;
+    continueSearchAt = shouldContinueMatchmakingSearch(
+      searchPolicy,
+      waitingTickets.length,
+      selected.length,
+      waiting.size,
+    )
+      ? timeMs + 1
+      : Infinity;
   }
 
   const ticketResults = records.map(toTicketResult);

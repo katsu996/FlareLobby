@@ -1,4 +1,5 @@
 import { FlareLobbyError } from "@flarelobby/core";
+import { isNonEmptyString } from "./json.js";
 import type { JsonObject, RoomStatus } from "@flarelobby/core";
 
 /** 公開ルーム一覧へ投影できるカスタムルームの参加方式です。 */
@@ -412,8 +413,4 @@ export async function resolveCustomRoomInvitation(
   } catch {
     throw new FlareLobbyError("CONNECTION_FAILED");
   }
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
 }

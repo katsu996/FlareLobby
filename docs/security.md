@@ -41,6 +41,8 @@ authorization: {
 }
 ```
 
+`authorizeHostOperation` はカスタムルームのプレイヤーの WebSocket 接続・再接続時に Gateway が評価します。許可は接続単位で Hibernation 後も維持され、Room はさらに操作ごとに現在のホスト本人か確認します。拒否時でも通常の参加・準備操作は可能です。接続中のポリシー変更は再接続時に反映されます。ホスト移譲を使う場合は、移譲先になれるプレイヤーも許可してください。更新前の接続は再接続するまでホスト操作を拒否します。従来 Room の本人確認のみを使っていた場合は、明示的に `authorizeHostOperation: () => true` を設定してください。
+
 ルート実装では、`authorizeGatewayOperation(authenticatedRequest, configuration.authorization, target)` を業務処理より先に呼びます。認可 Hook の引数に入る `principal` は Gateway の認証結果から固定されます。
 
 試合結果登録では、本文からプレイヤー ID を受け付けません。`matchId` に紐付く成立済み Match Pool のチケットからサーバー側で参加者を確定し、`resultId` と結果値だけを受け取ります。認可 Hook が許可しない場合は D1 のレーティング処理へ進みません。

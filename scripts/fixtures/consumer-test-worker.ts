@@ -38,6 +38,7 @@ const lobby = defineFlareLobby<ConsumerTestApp>({
     return { id: token, playerId: `${token}-player` };
   },
   authorization: {
+    authorizeHostOperation: () => true,
     authorizeJoin: () => true,
     authorizeSpectate: () => true,
     authorizeMatchResult: () => true,

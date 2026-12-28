@@ -1,4 +1,5 @@
 import { FlareLobbyError, decodeClientCommand } from "@flarelobby/core";
+import { isRecord, isNonEmptyString } from "./json.js";
 import type {
   ClientCommandEnvelope,
   FlareLobbyErrorCode,
@@ -290,6 +291,14 @@ export async function authorizeGatewayOperation(
   authorization: FlareLobbyAuthorizationHooks | undefined,
   target: FlareLobbyAuthorizationRequest,
 ): Promise<ProtocolResult<void>> {
+  return authorizePrincipal(request.principal, authorization, target);
+}
+
+export async function authorizePrincipal(
+  principal: Principal,
+  authorization: FlareLobbyAuthorizationHooks | undefined,
+  target: FlareLobbyAuthorizationRequest,
+): Promise<ProtocolResult<void>> {
   const hook = selectAuthorizationHook(authorization, target.operation);
 
   if (hook === undefined) {
@@ -298,11 +307,11 @@ export async function authorizeGatewayOperation(
 
   const context = Object.freeze({
     ...target,
-    principal: request.principal,
+    principal,
   });
 
   try {
-    if (await hook(context)) {
+    if ((await hook(context)) === true) {
       return protocolSuccess(undefined);
     }
   } catch {
@@ -1082,14 +1091,6 @@ function protocolFailure<TValue>(
           },
     ),
   };
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
 }
 
 function isPositiveSafeInteger(value: unknown): value is number {

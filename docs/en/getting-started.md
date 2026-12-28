@@ -52,7 +52,10 @@ connected. Replace `verifyApplicationToken()` in `src/index.ts` with your
 application's token verification and return a verified subject as `{ id,
 playerId }`. The `authenticate` hook must never treat an arbitrary Bearer
 string as proof of identity. Add an explicit `authorization` hook for the
-operations your application permits.
+operations your application permits. For custom rooms, the gateway checks
+`authorizeHostOperation` on each WebSocket connection and reconnection. Without
+this grant, even the host cannot use host commands. The room still checks current
+host ownership on each command. Reconnect to apply policy changes.
 
 In `src/browser.ts`, replace `getAccessToken()` with the function that returns
 the logged-in player's issued token. Do not put access, join, or reconnect

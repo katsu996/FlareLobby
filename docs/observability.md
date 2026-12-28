@@ -38,14 +38,14 @@ Analytics Engine の上限に合わせ、`indexes` は `flarelobby.v1` の 1 件
 
 `doubles[0]` が測定値、`blobs[0]` は相関 ID と安全な属性を含む JSON です。次のメトリクスを記録します。
 
-| メトリクス                | 値                                                     |
-| ------------------------- | ------------------------------------------------------ |
-| `match_wait_time_ms`      | 成立した 2 チケットのうち長い待機時間                  |
-| `match_rating_difference` | 成立時の絶対レート差                                   |
-| `match_search_width`      | 成立時に適用された最大検索幅                           |
-| `match_succeeded`         | 成立時に `1`                                           |
-| `match_cancelled`         | キャンセル時に `1`                                     |
-| `match_outcome`           | `status=matched`、`cancelled` などの終端結果ごとに `1` |
+| メトリクス                | 値                                                           |
+| ------------------------- | ------------------------------------------------------------ |
+| `match_wait_time_ms`      | 成立した 2 チケットのうち長い待機時間                        |
+| `match_rating_difference` | 成立時の絶対レート差（パーティーは丸め前の構成員平均を使用） |
+| `match_search_width`      | 成立時に適用された最大検索幅                                 |
+| `match_succeeded`         | 成立時に `1`                                                 |
+| `match_cancelled`         | キャンセル時に `1`                                           |
+| `match_outcome`           | `status=matched`、`cancelled` などの終端結果ごとに `1`       |
 
 成立率とキャンセル率は、同じ期間・プールで `match_outcome` を終端状態別に集計して算出します。たとえば成立率は `status=matched` の件数を終端結果の総件数で割ります。検索幅は候補の待機時間から正規化済み検索ポリシーを使って再計算するため、設定変更後も定義が明確です。
 

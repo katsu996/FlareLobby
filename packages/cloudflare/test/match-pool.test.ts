@@ -765,10 +765,11 @@ describe("Match Pool Durable Object", () => {
     });
   });
 
-  it("v5 の待機チケットとイベントを維持したまま v7 に移行し、再起動できる", async () => {
+  it("v5 の待機・イベント・冪等性を v8 に移行し、他プレイヤーの同じ要求 ID と区別する", async () => {
     const { stub } = await createInitializedPool();
     const principal = await createGatewayPrincipal(crypto.randomUUID());
-    const ticket = await stub.createTicket(createTicketOptions(principal));
+    const options = createTicketOptions(principal);
+    const ticket = await stub.createTicket(options);
     const query = { gatewayPrincipal: principal, ticketId: ticket.id };
     const events = await stub.getTicketEvents(query);
     await runInDurableObject(stub, (_, state) => {
@@ -776,6 +777,10 @@ describe("Match Pool Durable Object", () => {
         ALTER TABLE flarelobby_matchmaking_events DROP COLUMN search_width;
         ALTER TABLE flarelobby_matchmaking_pools DROP COLUMN continue_search_at;
         DROP INDEX idx_flarelobby_matchmaking_waiting_order;
+        ALTER TABLE flarelobby_matchmaking_processed_commands RENAME TO newer;
+        CREATE TABLE flarelobby_matchmaking_processed_commands (request_id TEXT PRIMARY KEY, command TEXT, player_id TEXT, payload_json TEXT, result_json TEXT, created_at INTEGER);
+        INSERT INTO flarelobby_matchmaking_processed_commands SELECT * FROM newer;
+        DROP TABLE newer;
         DELETE FROM flarelobby_matchmaking_schema_migrations WHERE version >= 6;
       `);
     });
@@ -793,6 +798,28 @@ describe("Match Pool Durable Object", () => {
     });
     await evictDurableObject(stub);
     expect(await stub.getTicketEvents(query)).toEqual(events);
+    const other = await createGatewayPrincipal(crypto.randomUUID());
+    const second = await stub.createTicket({
+      ...options,
+      gatewayPrincipal: other,
+      rating: 3000,
+    });
+    expect(second.id).not.toBe(ticket.id);
+    expect((await stub.createTicket(options)).id).toBe(ticket.id);
+    for (const [gatewayPrincipal, ticketId] of [
+      [principal, ticket.id],
+      [other, second.id],
+    ] as const) {
+      expect(
+        (
+          await stub.cancelTicket({
+            gatewayPrincipal,
+            ticketId,
+            requestId: "cancel-1",
+          })
+        ).id,
+      ).toBe(ticketId);
+    }
   });
 
   it("検索設定を変更しても過去イベントの検索幅を維持し、旧行も読める", async () => {
@@ -1885,14 +1912,20 @@ describe("Match Pool Durable Object", () => {
 
     const updated = await stub.initialize({
       pool,
+      matchRoom: { teamIds: ["newA", "newB"] },
       searchPolicy: { stages: [{ afterMs: 0, maxRatingDifference: 200 }] },
     });
     expect(updated.id).toBe(pool.id);
     await expect(stub.getSearchPolicy()).resolves.toMatchObject({
       stages: [{ maxRatingDifference: 200 }],
     });
-    // 幅拡大後の再検索で待機していた 2 件が自動成立する
-    expect((await stub.getTicket(first.id))?.status).toBe("matched");
+    const matched = await stub.getTicket(first.id);
+    if (matched?.status !== "matched")
+      throw new Error("再検索が成立していません");
+    const room = (await env.FLARE_LOBBY_ROOMS.getByName(
+      matched.result.room.id,
+    ).getSnapshot()) as import("@flarelobby/core").RoomSnapshot | null;
+    expect(room?.teams.map((team) => team.id)).toEqual(["newA", "newB"]);
   });
 
   it("初期化の Pool 定員と Room 設定は不正値を対応するエラーコードで拒否する", async () => {

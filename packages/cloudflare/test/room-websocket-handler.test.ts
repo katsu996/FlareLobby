@@ -73,6 +73,7 @@ function attachment() {
     connectionGeneration: "gen-1",
     maxWebSocketMessageBytes: 65536,
     maxMessagesPerMinute: 60,
+    hostAllowed: true,
   };
 }
 

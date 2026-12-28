@@ -1050,6 +1050,28 @@ describe("カスタムルーム参加・退出の境界", () => {
     expect(invalidEncoding.status).toBe(400);
   });
 
+  it("参加の再送記録に失敗したら参加者・版・初回接続期限を一緒に戻す", async () => {
+    const { roomId } = await (
+      await createRoom({ requestId: crypto.randomUUID() }, crypto.randomUUID())
+    ).json<{ roomId: string }>();
+    const stub = env.FLARE_LOBBY_ROOMS.getByName(roomId);
+    const before = await stub.getSnapshot();
+    const operations = await stub.listScheduledOperations();
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec(
+        "UPDATE flarelobby_rooms SET processed_command_retention_ms = ?",
+        Number.MAX_SAFE_INTEGER,
+      );
+    });
+    const response = await joinRoom(
+      { roomId, requestId: crypto.randomUUID() },
+      crypto.randomUUID(),
+    );
+    expect(response.ok).toBe(false);
+    expect(await stub.getSnapshot()).toEqual(before);
+    expect(await stub.listScheduledOperations()).toEqual(operations);
+  });
+
   it("参加の再送は同じ結果へ収束し、条件が違えば競合する", async () => {
     const hostId = `principal-join-replay-host-${crypto.randomUUID()}`;
     const created = await createRoom(
@@ -1060,13 +1082,18 @@ describe("カスタムルーム参加・退出の境界", () => {
     const guestId = `principal-join-replay-${crypto.randomUUID()}`;
     const requestId = `request-join-replay-${crypto.randomUUID()}`;
 
-    const first = await joinRoom({ roomId: room.roomId, requestId }, guestId);
+    const [first, concurrent] = await Promise.all([
+      joinRoom({ roomId: room.roomId, requestId }, guestId),
+      joinRoom({ roomId: room.roomId, requestId }, guestId),
+    ]);
     expect(first.status).toBe(200);
+    expect(concurrent.status).toBe(200);
     const firstResult = await first.json<{
       participantId: string;
       joinToken: string;
     }>();
 
+    expect(await concurrent.json()).toEqual(firstResult);
     const retry = await joinRoom({ roomId: room.roomId, requestId }, guestId);
     expect(retry.status).toBe(200);
     const retryResult = await retry.json<{

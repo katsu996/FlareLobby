@@ -142,6 +142,24 @@ export interface MatchmakingCandidateEvaluationOptions {
   readonly policy?: MatchmakingSearchPolicy;
 }
 
+/** 成立後に上限で打ち切った探索だけを直ちに継続します。 */
+export function shouldContinueMatchmakingSearch(
+  policy: NormalizedMatchmakingSearchPolicy,
+  scanned: number,
+  matched: number,
+  waiting: number,
+): boolean {
+  return (
+    matched > 0 &&
+    waiting >= 2 &&
+    (matched >= policy.maxMatchesPerSearch ||
+      scanned >= policy.maxTicketsPerSearch)
+  );
+}
+
+// このモジュールが段階まで凍結した結果だけ、チケットごとの再検証を省く。
+const normalizedPolicies = new WeakSet<object>();
+
 /** 候補探索設定を既定値込みで正規化します。 */
 export function normalizeMatchmakingSearchPolicy(
   input: unknown = {},
@@ -150,6 +168,8 @@ export function normalizeMatchmakingSearchPolicy(
     throw new TypeError("候補探索設定はオブジェクトで指定してください。");
   }
 
+  if (normalizedPolicies.has(input))
+    return input as unknown as NormalizedMatchmakingSearchPolicy;
   const stages = normalizeStages(input["stages"], input["searchWidthStages"]);
   const maxRatingDifference = readAliasedNonNegativeSafeInteger(
     input["maxRatingDifference"],
@@ -184,13 +204,15 @@ export function normalizeMatchmakingSearchPolicy(
     );
   }
 
-  return Object.freeze({
+  const normalized = Object.freeze({
     stages,
     maxRatingDifference,
     maxTicketsPerSearch,
     maxCandidatesPerSearch,
     maxMatchesPerSearch,
   });
+  normalizedPolicies.add(normalized);
+  return normalized;
 }
 
 /** 待機時間に対応する現在の検索幅を返します。境界時刻は新しい段階を使用します。 */
@@ -713,9 +735,10 @@ function sharesPlayer(
 }
 
 /** 構成員レートの算術平均を返します。丸め前の実数値です。 */
-function averageMemberRating(
+export function averageMemberRating(
   players: readonly MatchmakingSearchTicketPlayer[],
 ): number {
+  if (!players.length) throw new RangeError("構成員を指定してください。");
   let sum = 0;
 
   for (const player of players) {

@@ -1,4 +1,5 @@
 import { FlareLobbyError } from "@flarelobby/core";
+import { isRecord, isNonEmptyString } from "./json.js";
 import type { MatchmakingPool, Rating, RatingResult } from "@flarelobby/core";
 import type {
   RatingAlgorithm,
@@ -144,7 +145,8 @@ export async function readRatingState(
   database: D1Database,
   pool: MatchmakingPool,
   playerIds: readonly string[],
-): Promise<readonly [SeasonRow | null, readonly RatingRow[] | null]> {
+  algorithm: SeasonRow["algorithm"],
+): Promise<readonly RatingRow[]> {
   const seasonStatement = prepareSeasonRead(database, pool);
   const ratingStatement = database.prepare(
     `${RATING_SELECT} AND player_id IN (SELECT value FROM json_each(?))`,
@@ -167,11 +169,15 @@ export async function readRatingState(
       .map((row) => toRatingRow(asRecord(row)))
       .filter((row): row is RatingRow => row !== null);
 
-    if (season === null || ratings.length !== playerIds.length) {
-      return [season, null];
+    if (season && season.algorithm !== algorithm) {
+      throw new FlareLobbyError("CONFLICT", {
+        message: "レーティング方式が Season の作成時設定と一致しません。",
+      });
     }
-
-    return [season, ratings];
+    if (season === null || ratings.length !== playerIds.length) {
+      throw new FlareLobbyError("CONNECTION_FAILED");
+    }
+    return ratings;
   } catch (error) {
     throw normalizeRatingError(error);
   }
@@ -967,12 +973,19 @@ function firstResultRow(
 export function ratingBatchApplied(
   results: readonly D1Result<unknown>[],
   playerCount: number,
+  attempt: number,
+  retryCount: number,
 ): boolean {
   // 試合 1 行と各プレイヤーのレート更新・履歴追加がすべて成功した場合だけ確定。
-  return (
+  if (
     results.length === 1 + 2 * playerCount &&
     results.every((result) => result.meta.changes === 1)
-  );
+  )
+    return true;
+  if (attempt < retryCount) return false;
+  throw new FlareLobbyError("CONFLICT", {
+    message: "レーティングの版競合を解決できませんでした。",
+  });
 }
 
 export function normalizeRatingError(error: unknown): FlareLobbyError {
@@ -987,14 +1000,6 @@ export function isRatingResult(value: unknown): value is RatingResult {
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
-}
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
 }
 
 export function isSafeInteger(value: unknown): value is number {

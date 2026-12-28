@@ -827,6 +827,37 @@ describe("レーティング入力検証", () => {
     ).rejects.toMatchObject({ code: "INVALID_PAYLOAD" });
   });
 
+  it("チーム登録でも取得と同じ ID 境界を適用し、不正な初期行を残さない", async () => {
+    const pool = createPool();
+    const db = env.FLARE_LOBBY_DB;
+    const register = (id: string) =>
+      registerTeamMatchResult(db, pool, {
+        matchId: crypto.randomUUID(),
+        resultId: crypto.randomUUID(),
+        teamAId: "a",
+        teamBId: "b",
+        playerAIds: [id],
+        playerBIds: ["opponent"],
+        result: 1,
+      });
+    const valid = "x".repeat(512);
+    await register(valid);
+    expect((await getRating(db, pool, valid)).value).toBeGreaterThan(1500);
+    for (const id of ["   ", valid + "x"]) {
+      await expect(register(id)).rejects.toMatchObject({
+        code: "INVALID_PAYLOAD",
+      });
+      expect(
+        await db
+          .prepare(
+            "SELECT 1 FROM flarelobby_ratings WHERE pool_id = ? AND player_id = ?",
+          )
+          .bind(pool.id, id)
+          .first(),
+      ).toBeNull();
+    }
+  });
+
   it("チーム入力の重複・欠落・不正結果・不正型を拒否する", async () => {
     const pool = createPool();
     const base = {

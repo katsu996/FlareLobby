@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_MATCHMAKING_SEARCH_WIDTH_STAGES,
+  averageMemberRating,
+  shouldContinueMatchmakingSearch,
   compareMatchCandidateQuality,
   evaluateMatchCandidate,
   findBestMatchCandidate,
@@ -17,6 +19,29 @@ import type {
 } from "../src/index.js";
 
 const NOW = Date.parse("2026-08-11T00:00:00.000Z");
+
+it("凍結済みポリシーだけを再利用し、成立せず打ち切った探索は繰り返さない", () => {
+  const policy = normalizeMatchmakingSearchPolicy({ maxTicketsPerSearch: 2 });
+  expect(normalizeMatchmakingSearchPolicy(policy)).toBe(policy);
+  expect(() =>
+    normalizeMatchmakingSearchPolicy(
+      Object.freeze({ ...policy, maxTicketsPerSearch: 1 }),
+    ),
+  ).toThrow();
+  expect(shouldContinueMatchmakingSearch(policy, 2, 0, 4)).toBe(false);
+  expect(shouldContinueMatchmakingSearch(policy, 2, 1, 2)).toBe(true);
+  expect(shouldContinueMatchmakingSearch(policy, 2, 1, 1)).toBe(false);
+});
+
+it("探索と計測に使う構成員平均は整数化しない", () => {
+  expect(
+    averageMemberRating([
+      { id: "a", ratingValue: 1500 },
+      { id: "b", ratingValue: 1501 },
+    ]),
+  ).toBe(1500.5);
+  expect(() => averageMemberRating([])).toThrow(RangeError);
+});
 
 const pool: MatchmakingPool = {
   id: "ranked-1v1-jp",

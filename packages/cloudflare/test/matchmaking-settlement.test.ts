@@ -538,6 +538,21 @@ describe("Matchmaking match settlement", () => {
     };
   }
 
+  it("成立処理中に Room 設定変更を拒否したら検索条件も変更しない", async () => {
+    const { stub, candidate } = await reserveWithRoomConflict();
+    await runInDurableObject(stub, async (instance) => {
+      const before = await instance.getSearchPolicy();
+      await expect(
+        instance.initialize({
+          pool: candidate.pool,
+          searchPolicy: { stages: [{ afterMs: 0, maxRatingDifference: 200 }] },
+          matchRoom: { teamIds: ["newA", "newB"] },
+        }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(await instance.getSearchPolicy()).toEqual(before);
+    });
+  });
+
   it("古い初期化の失敗で進行中の最終試行を取り消さない", async () => {
     const { stub, first, second, pending, retryAt } =
       await reserveWithRoomConflict();

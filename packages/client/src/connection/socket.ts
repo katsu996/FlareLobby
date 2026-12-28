@@ -1,4 +1,5 @@
 import { FlareLobbyError } from "@flarelobby/core";
+import { openWithTimeout } from "./timeout.js";
 
 export const WEBSOCKET_OPEN = 1;
 const WEBSOCKET_CLOSED = 3;
@@ -37,7 +38,23 @@ export abstract class SocketConnection<T> {
   }
 
   public waitForOpen(signal?: AbortSignal): Promise<void> {
-    return waitForOpen(this.openPromise, () => this.close(), signal);
+    if (!signal) return this.openPromise;
+    if (signal.aborted) {
+      this.close();
+      return this.openPromise.then(() => {
+        throw new FlareLobbyError("CANCELLED");
+      });
+    }
+    return openWithTimeout<this>(
+      undefined,
+      undefined,
+      signal,
+      async (pending) => {
+        pending.track(this);
+        await this.openPromise;
+        return this;
+      },
+    ).then(() => undefined);
   }
 
   private readonly handleOpen = () => this.resolveOpen();
@@ -150,40 +167,4 @@ function errorForWebSocketCloseCode(code: number): FlareLobbyError {
     default:
       return new FlareLobbyError("CONNECTION_FAILED");
   }
-}
-
-function waitForOpen(
-  openPromise: Promise<void>,
-  close: () => void,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (signal === undefined) {
-    return openPromise;
-  }
-
-  return new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const cleanup = (): void => {
-      signal.removeEventListener("abort", onAbort);
-    };
-    const settle = (callback: () => void): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      cleanup();
-      callback();
-    };
-    const onAbort = (): void => {
-      close();
-      settle(() => reject(new FlareLobbyError("CANCELLED")));
-    };
-
-    openPromise.then(
-      () => settle(resolve),
-      (error: FlareLobbyError) => settle(() => reject(error)),
-    );
-    if (signal.aborted) onAbort();
-    else signal.addEventListener("abort", onAbort, { once: true });
-  });
 }

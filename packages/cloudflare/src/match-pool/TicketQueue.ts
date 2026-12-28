@@ -1,4 +1,4 @@
-import { FlareLobbyError } from "@flarelobby/core";
+import { averageMemberRating, FlareLobbyError } from "@flarelobby/core";
 import {
   createObservabilityContext,
   createObservabilitySink,
@@ -58,6 +58,7 @@ export class TicketQueue {
     const pool = this.store.requirePool();
     const normalized = normalizeCreation(options, pool, principal);
     const existingCommand = this.store.readProcessedCommand(
+      principal.playerId,
       normalized.requestId,
     );
 
@@ -81,7 +82,8 @@ export class TicketQueue {
       return currentTicket ?? storedTicket;
     }
 
-    const inFlight = this.inFlightCreateRequests.get(normalized.requestId);
+    const key = JSON.stringify([principal.playerId, normalized.requestId]);
+    const inFlight = this.inFlightCreateRequests.get(key);
 
     if (inFlight !== undefined) {
       if (
@@ -102,7 +104,7 @@ export class TicketQueue {
       principal.playerId,
       normalized,
     );
-    this.inFlightCreateRequests.set(normalized.requestId, {
+    this.inFlightCreateRequests.set(key, {
       playerId: principal.playerId,
       payloadJson: normalized.requestPayloadJson,
       promise,
@@ -110,7 +112,7 @@ export class TicketQueue {
     try {
       return await promise;
     } finally {
-      this.inFlightCreateRequests.delete(normalized.requestId);
+      this.inFlightCreateRequests.delete(key);
     }
   }
 
@@ -192,10 +194,7 @@ export class TicketQueue {
       id: playerId,
       ratingValue: value,
     }));
-    const ratingValue = roundHalfAwayFromZero(
-      members.reduce((sum, member) => sum + member.ratingValue, 0) /
-        members.length,
-    );
+    const ratingValue = roundHalfAwayFromZero(averageMemberRating(members));
     return {
       ...queueStart,
       partyId,
@@ -347,7 +346,10 @@ export class TicketQueue {
     const existingCommand =
       normalized.requestId === null
         ? null
-        : this.store.readProcessedCommand(normalized.requestId);
+        : this.store.readProcessedCommand(
+            principal.playerId,
+            normalized.requestId,
+          );
 
     if (existingCommand !== null && existingCommand !== undefined) {
       if (

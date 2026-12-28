@@ -949,6 +949,30 @@ describe("@flarelobby/client party", () => {
     expect(socket?.readyState).toBe(3);
   });
 
+  it("開通直後に同じ不正履歴が返る場合も再接続上限で停止する", async () => {
+    vi.useFakeTimers();
+    const { fetch } = createFetch();
+    class Replay extends FakeWebSocket {
+      override open() {
+        super.open();
+        this.receive({ type: "unknown", sequence: 1 });
+      }
+    }
+    const client = createFlareLobbyClient({
+      endpoint: "https://example.test",
+      getAccessToken: () => "token",
+      fetch,
+      webSocket: Replay as unknown as typeof webSocket,
+    });
+    const party = await client.createParty({
+      reconnect: { maxAttempts: 2, baseDelayMs: 10, jitterRatio: 0 },
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    expect(party.connectionStatus).toBe("disconnected");
+    client.dispose();
+  });
+
   it("解釈できないイベントは履歴不整合として接続を作り直す", async () => {
     const { fetch } = createFetch();
     const client = createFlareLobbyClient({

@@ -1,6 +1,7 @@
 import { FlareLobbyError } from "@flarelobby/core";
 import { encodeBase64Url, decodeBase64Url } from "../base64url.js";
-import { isJsonObject, isJsonValue } from "../json.js";
+import { isJsonObject, isJsonValue, isNonEmptyString } from "../json.js";
+export { isNonEmptyString };
 import type {
   Host,
   JsonObject,
@@ -1066,10 +1067,6 @@ export function deepFreeze<TValue>(value: TValue): TValue {
 
 export function isRecord(value: unknown): value is Record<string, any> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
 }
 
 function isSafeTimestamp(value: unknown): value is number {
