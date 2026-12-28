@@ -35,8 +35,9 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      - name: Verify documentation and typecheck examples
-        run: pnpm verify:docs
+      # The setup action runs verify-docs.mjs before overriding the pinned engines.
+      - name: Typecheck documentation examples
+        run: pnpm typecheck:docs
 
       - name: Run tests and collect coverage
         run: pnpm test:coverage
