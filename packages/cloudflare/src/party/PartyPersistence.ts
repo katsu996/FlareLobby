@@ -63,6 +63,156 @@ export class PartyPersistence {
     private readonly sql: SqlStorage,
     private readonly partyName: string,
   ) {}
+  public createParty(
+    maxPartySize: number,
+    leaderId: string,
+    now: number,
+  ): void {
+    this.sql.exec(
+      `INSERT INTO flarelobby_party_state (
+         singleton_id, party_id, revision, max_party_size,
+         queued_ticket_id, queued_pool_key, created_at, updated_at
+       ) VALUES (1, ?, 1, ?, NULL, NULL, ?, ?)`,
+      this.partyName,
+      maxPartySize,
+      now,
+      now,
+    );
+    this.insertMember(leaderId, "leader", now);
+  }
+
+  private insertMember(
+    playerId: string,
+    role: PartyMemberRole,
+    now: number,
+  ): void {
+    this.sql.exec(
+      `INSERT INTO flarelobby_party_members (party_id, player_id, role, joined_at)
+       VALUES (?, ?, ?, ?)`,
+      this.partyName,
+      playerId,
+      role,
+      new Date(now).toISOString(),
+    );
+  }
+
+  public saveInvite(invite: PartyInvite): void {
+    this.sql.exec(
+      `INSERT INTO flarelobby_party_invites (
+         party_id, player_id, token, expires_at_ms, used_at_ms, created_at
+       ) VALUES (?, ?, ?, ?, NULL, ?)
+       ON CONFLICT(party_id, player_id) DO UPDATE SET token = excluded.token,
+         expires_at_ms = excluded.expires_at_ms, used_at_ms = NULL, created_at = excluded.created_at`,
+      this.partyName,
+      invite.playerId,
+      invite.token,
+      Date.parse(invite.expiresAt),
+      Date.parse(invite.createdAt),
+    );
+  }
+
+  public acceptInvite(playerId: string, token: string, now: number): void {
+    this.sql.exec(
+      `UPDATE flarelobby_party_invites SET used_at_ms = ?
+       WHERE party_id = ? AND player_id = ? AND token = ?`,
+      now,
+      this.partyName,
+      playerId,
+      token,
+    );
+    this.insertMember(playerId, "member", now);
+  }
+
+  public updateLeader(playerId: string): void {
+    this.sql.exec(
+      `UPDATE flarelobby_party_members SET role = 'member'
+       WHERE party_id = ? AND role = 'leader'`,
+      this.partyName,
+    );
+    this.sql.exec(
+      `UPDATE flarelobby_party_members SET role = 'leader'
+       WHERE party_id = ? AND player_id = ?`,
+      this.partyName,
+      playerId,
+    );
+  }
+
+  public setQueue(
+    ticketId: string | null,
+    poolKey: string | null,
+    now: number,
+  ): void {
+    this.sql.exec(
+      `UPDATE flarelobby_party_state
+       SET queued_ticket_id = ?, queued_pool_key = ?, updated_at = ? WHERE singleton_id = 1`,
+      ticketId,
+      poolKey,
+      now,
+    );
+  }
+
+  public purgeInvites(now: number): boolean {
+    return this.sql
+      .exec(
+        `DELETE FROM flarelobby_party_invites
+       WHERE party_id = ? AND (used_at_ms IS NOT NULL OR expires_at_ms <= ?) RETURNING used_at_ms`,
+        this.partyName,
+        now,
+      )
+      .toArray()
+      .some((row) => row["used_at_ms"] === null);
+  }
+
+  public nextInviteExpiry(): number | null {
+    return this.sql
+      .exec<{ nextExpiresAt: number | null }>(
+        `SELECT MIN(expires_at_ms) AS nextExpiresAt FROM flarelobby_party_invites
+         WHERE party_id = ? AND used_at_ms IS NULL`,
+        this.partyName,
+      )
+      .one().nextExpiresAt;
+  }
+
+  public queueMembershipRelease(playerId: string): void {
+    this.sql.exec(
+      "INSERT OR IGNORE INTO flarelobby_party_releases (player_id) VALUES (?)",
+      playerId,
+    );
+  }
+
+  public pendingReleases(limit: number) {
+    return this.sql
+      .exec<{ playerId: string }>(
+        "SELECT player_id AS playerId FROM flarelobby_party_releases LIMIT ?",
+        limit,
+      )
+      .toArray();
+  }
+
+  public finishRelease(playerId: string): void {
+    this.sql.exec(
+      "DELETE FROM flarelobby_party_releases WHERE player_id=?",
+      playerId,
+    );
+  }
+
+  public removeMember(playerId: string): void {
+    this.queueMembershipRelease(playerId);
+    this.sql.exec(
+      "DELETE FROM flarelobby_party_members WHERE party_id=? AND player_id=?",
+      this.partyName,
+      playerId,
+    );
+  }
+
+  public deletePartyState(): void {
+    this.sql.exec(
+      "DELETE FROM flarelobby_party_invites WHERE party_id = ?",
+      this.partyName,
+    );
+    this.sql.exec("DELETE FROM flarelobby_party_state WHERE singleton_id = 1");
+  }
+
   public appendEvent(
     type: PartyEvent["type"],
     snapshot: PartySnapshot,

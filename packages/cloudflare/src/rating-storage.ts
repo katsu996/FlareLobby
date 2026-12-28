@@ -132,28 +132,22 @@ function prepareSeasonRead(
     .bind(pool.gameId, pool.seasonId, pool.id);
 }
 
-export async function readTeamRatingState(
+const RATING_SELECT = `SELECT player_id AS playerId, game_id AS gameId,
+       season_id AS seasonId, pool_id AS poolId, mode, region,
+       rating_value AS value, version, rating_deviation AS deviation,
+       rating_volatility AS volatility
+     FROM flarelobby_ratings
+     WHERE game_id = ? AND season_id = ? AND pool_id = ?
+       AND mode = ? AND region = ?`;
+
+export async function readRatingState(
   database: D1Database,
   pool: MatchmakingPool,
   playerIds: readonly string[],
 ): Promise<readonly [SeasonRow | null, readonly RatingRow[] | null]> {
   const seasonStatement = prepareSeasonRead(database, pool);
   const ratingStatement = database.prepare(
-    `SELECT
-       player_id AS playerId,
-       game_id AS gameId,
-       season_id AS seasonId,
-       pool_id AS poolId,
-       mode,
-       region,
-       rating_value AS value,
-       version,
-       rating_deviation AS deviation,
-       rating_volatility AS volatility
-     FROM flarelobby_ratings
-     WHERE game_id = ? AND season_id = ? AND pool_id = ?
-       AND mode = ? AND region = ?
-       AND player_id IN (SELECT value FROM json_each(?))`,
+    `${RATING_SELECT} AND player_id IN (SELECT value FROM json_each(?))`,
   );
 
   try {
@@ -221,6 +215,23 @@ export async function findExistingTeamMatch(
   }
 }
 
+function sameRegistration(
+  existing: MatchRow | TeamMatchRow,
+  pool: MatchmakingPool,
+  input: MatchResultRegistrationInput | TeamMatchResultRegistrationInput,
+): boolean {
+  return (
+    existing.matchId === input.matchId &&
+    existing.resultId === input.resultId &&
+    existing.gameId === pool.gameId &&
+    existing.seasonId === pool.seasonId &&
+    existing.poolId === pool.id &&
+    existing.mode === pool.mode &&
+    existing.region === pool.region &&
+    existing.result === input.result
+  );
+}
+
 export async function resolveExistingTeamMatch(
   existing: TeamMatchRow,
   pool: MatchmakingPool,
@@ -228,16 +239,9 @@ export async function resolveExistingTeamMatch(
   database: D1Database,
 ): Promise<TeamMatchResultRegistration> {
   if (
-    existing.matchId !== input.matchId ||
-    existing.resultId !== input.resultId ||
-    existing.gameId !== pool.gameId ||
-    existing.seasonId !== pool.seasonId ||
-    existing.poolId !== pool.id ||
-    existing.mode !== pool.mode ||
-    existing.region !== pool.region ||
+    !sameRegistration(existing, pool, input) ||
     existing.teamAId !== input.teamAId ||
-    existing.teamBId !== input.teamBId ||
-    existing.result !== input.result
+    existing.teamBId !== input.teamBId
   ) {
     throw new FlareLobbyError("CONFLICT", {
       message: "同じ試合または結果識別子へ異なる結果を適用できません。",
@@ -545,61 +549,6 @@ function createRatingInsert(
     );
 }
 
-export async function readRatingState(
-  database: D1Database,
-  pool: MatchmakingPool,
-  playerAId: string,
-  playerBId: string,
-): Promise<readonly [SeasonRow | null, RatingRow | null, RatingRow | null]> {
-  const seasonStatement = prepareSeasonRead(database, pool);
-  const ratingStatement = database.prepare(
-    `SELECT
-       player_id AS playerId,
-       game_id AS gameId,
-       season_id AS seasonId,
-       pool_id AS poolId,
-       mode,
-       region,
-       rating_value AS value,
-       version,
-       rating_deviation AS deviation,
-       rating_volatility AS volatility
-     FROM flarelobby_ratings
-     WHERE player_id = ? AND game_id = ? AND season_id = ?
-       AND pool_id = ? AND mode = ? AND region = ?`,
-  );
-
-  try {
-    const results = await database.batch([
-      seasonStatement,
-      ratingStatement.bind(
-        playerAId,
-        pool.gameId,
-        pool.seasonId,
-        pool.id,
-        pool.mode,
-        pool.region,
-      ),
-      ratingStatement.bind(
-        playerBId,
-        pool.gameId,
-        pool.seasonId,
-        pool.id,
-        pool.mode,
-        pool.region,
-      ),
-    ]);
-
-    return [
-      toSeasonRow(firstResultRow(results[0])),
-      toRatingRow(firstResultRow(results[1])),
-      toRatingRow(firstResultRow(results[2])),
-    ];
-  } catch (error) {
-    throw normalizeRatingError(error);
-  }
-}
-
 export async function readRatingRow(
   database: D1Database,
   pool: MatchmakingPool,
@@ -607,29 +556,14 @@ export async function readRatingRow(
 ): Promise<RatingRow | null> {
   try {
     const row = await database
-      .prepare(
-        `SELECT
-           player_id AS playerId,
-           game_id AS gameId,
-           season_id AS seasonId,
-           pool_id AS poolId,
-           mode,
-           region,
-           rating_value AS value,
-           version,
-           rating_deviation AS deviation,
-           rating_volatility AS volatility
-         FROM flarelobby_ratings
-         WHERE player_id = ? AND game_id = ? AND season_id = ?
-           AND pool_id = ? AND mode = ? AND region = ?`,
-      )
+      .prepare(`${RATING_SELECT} AND player_id = ?`)
       .bind(
-        playerId,
         pool.gameId,
         pool.seasonId,
         pool.id,
         pool.mode,
         pool.region,
+        playerId,
       )
       .first<Record<string, unknown>>();
     return toRatingRow(row);
@@ -676,16 +610,9 @@ export async function resolveExistingMatch(
   database: D1Database,
 ): Promise<MatchResultRegistration> {
   if (
-    existing.matchId !== input.matchId ||
-    existing.resultId !== input.resultId ||
-    existing.gameId !== pool.gameId ||
-    existing.seasonId !== pool.seasonId ||
-    existing.poolId !== pool.id ||
-    existing.mode !== pool.mode ||
-    existing.region !== pool.region ||
+    !sameRegistration(existing, pool, input) ||
     existing.playerAId !== input.playerAId ||
-    existing.playerBId !== input.playerBId ||
-    existing.result !== input.result
+    existing.playerBId !== input.playerBId
   ) {
     throw new FlareLobbyError("CONFLICT", {
       message: "同じ試合または結果識別子へ異なる結果を適用できません。",
@@ -1037,8 +964,15 @@ function firstResultRow(
   return isRecord(row) ? row : null;
 }
 
-export function resultChanges(result: D1Result<unknown> | undefined): number {
-  return result?.meta.changes ?? 0;
+export function ratingBatchApplied(
+  results: readonly D1Result<unknown>[],
+  playerCount: number,
+): boolean {
+  // 試合 1 行と各プレイヤーのレート更新・履歴追加がすべて成功した場合だけ確定。
+  return (
+    results.length === 1 + 2 * playerCount &&
+    results.every((result) => result.meta.changes === 1)
+  );
 }
 
 export function normalizeRatingError(error: unknown): FlareLobbyError {

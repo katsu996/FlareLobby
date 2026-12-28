@@ -1,78 +1,16 @@
-import { env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 
 import type { RoomSnapshot } from "@flarelobby/core";
-import type { GatewayPrincipalEnvelope } from "../src/security.js";
-import { authenticateGatewayRequest } from "../src/security.js";
-import type { ParticipantRow, RoomRow } from "../src/room.js";
+import {
+  NOW,
+  roomPrincipal as createGatewayPrincipal,
+  roomRow,
+  participantRow,
+} from "./room-fixtures.js";
 import {
   RoomOperations,
   type RoomOperationsDependencies,
 } from "../src/room/RoomOperations.js";
-
-const TOKEN_SECRET = env.FLARE_LOBBY_TOKEN_SECRET;
-const NOW = "2026-08-11T00:00:00.000Z";
-
-async function createGatewayPrincipal(
-  principalId: string,
-): Promise<GatewayPrincipalEnvelope> {
-  const result = await authenticateGatewayRequest(
-    new Request("https://example.test/rooms", { method: "POST" }),
-    () => ({ id: principalId, playerId: `${principalId}-player` }),
-    TOKEN_SECRET,
-  );
-
-  if (!result.ok) {
-    throw result.error;
-  }
-
-  return result.value.gatewayPrincipal;
-}
-
-function roomRow(overrides: Partial<RoomRow> = {}): RoomRow {
-  return {
-    roomId: "room-1",
-    kind: "custom",
-    invitationCode: "ABC123",
-    visibility: "public",
-    matchId: null,
-    poolJson: null,
-    settingsJson: "{}",
-    metadataJson: "{}",
-    state: "waiting",
-    stateStartedAt: NOW,
-    revision: 1,
-    hostParticipantId: "participant-1",
-    hostPlayerId: "principal-1-player",
-    maxPlayers: 4,
-    maxSpectators: 0,
-    minimumPlayers: 1,
-    requireAllPlayersReady: 1,
-    joinMethod: null,
-    joinPasswordSalt: null,
-    joinPasswordHash: null,
-    finishedRoomRetentionMs: 0,
-    createdAt: Date.parse(NOW),
-    resumeTokenTtlMs: 3_600_000,
-    disconnectGracePeriodMs: 0,
-    eventHistoryLimit: 100,
-    processedCommandRetentionMs: 60_000,
-    ...overrides,
-  };
-}
-
-function participantRow(
-  overrides: Partial<ParticipantRow> = {},
-): ParticipantRow {
-  return {
-    participantId: "participant-1",
-    kind: "player",
-    playerId: "principal-1-player",
-    teamId: null,
-    ready: 0,
-    ...overrides,
-  };
-}
 
 function snapshot(revision = 2): RoomSnapshot {
   return { revision } as unknown as RoomSnapshot;
