@@ -12,6 +12,7 @@
       "@cloudflare/vitest-pool-workers/types"
     ],
     "paths": {
+      "@flarelobby/client": ["../../../packages/client/src/index.ts"],
       "@flarelobby/core": ["../../../packages/core/src/index.ts"],
       "@flarelobby/cloudflare": ["../../../packages/cloudflare/src/index.ts"]
     }

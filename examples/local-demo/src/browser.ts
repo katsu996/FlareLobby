@@ -12,14 +12,11 @@ import type {
   RoomSnapshot,
 } from "@flarelobby/core";
 
+import { isMove, type Move } from "../../shared/rps-browser.js";
 import {
-  pollRankedResult,
-  formatCustomResult,
-  isMove,
-  MOVE_LABELS,
-  type Move,
-  type RpsResultResponse,
-} from "../../shared/rps-browser.js";
+  createRpsSession,
+  setRankedMoveButtonsDisabled,
+} from "../../shared/rps-session.js";
 
 type DemoApp = FlareLobbyApp<
   { map: "forest" | "desert" },
@@ -58,14 +55,10 @@ const rankedConnection = element<HTMLElement>("ranked-connection");
 const customReady = element<HTMLButtonElement>("custom-ready");
 const customStart = element<HTMLButtonElement>("custom-start");
 const customMoveActions = element<HTMLElement>("custom-move-actions");
-const customResult = element<HTMLElement>("custom-result");
-const rankedResult = element<HTMLElement>("ranked-result");
-const rankedResend = element<HTMLButtonElement>("ranked-resend");
 const rankedStatus = element<HTMLElement>("ranked-status");
 const rankedProgress = element<HTMLElement>("ranked-progress");
 const rankedJoin = element<HTMLButtonElement>("ranked-join");
 const rankedCancel = element<HTMLButtonElement>("ranked-cancel");
-const rankedRating = element<HTMLElement>("ranked-rating");
 const notice = element<HTMLElement>("notice");
 const sessionPlayer = element<HTMLElement>("session-player");
 
@@ -75,9 +68,19 @@ let activeRoom: Room<DemoApp> | undefined;
 let activeTicket: MatchmakingTicket<DemoApp> | undefined;
 let activeMode: "custom" | "ranked" | undefined;
 let roomUnsubscribers: Array<() => void> = [];
-let stopRankedPolling: (() => void) | undefined;
-let selectedRankedMove: Move | undefined;
-const customMoves = new Map<string, Move>();
+const session = createRpsSession(
+  () => client,
+  () => activeRoom,
+  RANKED_POOL.id,
+  showError,
+);
+const {
+  customMoves,
+  renderCustomResult,
+  refreshRating,
+  submitRankedMove,
+  startRankedPolling,
+} = session;
 
 const initialPlayerInput = element<HTMLInputElement>("player-input");
 if (playerId !== "") {
@@ -124,11 +127,6 @@ customReady.addEventListener("click", () => void toggleReady());
 customStart.addEventListener("click", () => void startCustomMatch());
 rankedJoin.addEventListener("click", () => void joinRankedQueue());
 rankedCancel.addEventListener("click", () => void cancelRankedQueue());
-rankedResend.addEventListener("click", () => {
-  if (selectedRankedMove !== undefined) {
-    void submitRankedMove(selectedRankedMove, true);
-  }
-});
 
 element<HTMLFormElement>("custom-create-form").addEventListener(
   "submit",
@@ -202,6 +200,7 @@ async function createCustomRoom(): Promise<void> {
     const name =
       element<HTMLInputElement>("custom-name").value.trim() ||
       "じゃんけんルーム";
+    if (!(await leaveRoom(false))) return;
     const room = await current.createCustomRoom({
       requestId: createRequestId("custom-create"),
       name,
@@ -225,6 +224,7 @@ async function joinCustomRoom(): Promise<void> {
   const input = element<HTMLInputElement>("custom-code-input");
   const code = input.value.trim().toUpperCase();
   try {
+    if (!(await leaveRoom(false))) return;
     const room = await current.joinCustomRoom({
       requestId: createRequestId("custom-join"),
       invitationCode: code,
@@ -242,7 +242,7 @@ async function joinCustomRoom(): Promise<void> {
 
 async function joinRankedQueue(): Promise<void> {
   const current = getClient();
-  await leaveRoom(false);
+  if (!(await leaveRoom(false))) return;
   activeMode = "ranked";
   rankedJoin.disabled = true;
   rankedCancel.classList.remove("hidden");
@@ -303,11 +303,8 @@ async function openRoom(
   room: Room<DemoApp>,
   mode: "custom" | "ranked",
 ): Promise<void> {
-  await leaveRoom(false);
   activeRoom = room;
   activeMode = mode;
-  selectedRankedMove = undefined;
-  customMoves.clear();
   roomUnsubscribers = [];
   roomUnsubscribers.push(room.subscribe(renderRoom));
   roomUnsubscribers.push(
@@ -338,8 +335,6 @@ async function openRoom(
   customRoomInfo.classList.toggle("hidden", mode !== "custom");
   rankedRoomInfo.classList.toggle("hidden", mode !== "ranked");
   customMoveActions.classList.add("hidden");
-  rankedResend.classList.add("hidden");
-  rankedResult.textContent = "手を選ぶと、相手の入力を待ちます。";
   renderRoom(room.snapshot);
 
   if (mode === "ranked") {
@@ -452,6 +447,7 @@ async function submitCustomMove(move: Move): Promise<void> {
       { move },
       { requestId: createRequestId("custom-move") },
     );
+    if (room !== activeRoom) return;
     customMoves.set(room.participantId, move);
     renderCustomResult();
   } catch (error) {
@@ -459,110 +455,8 @@ async function submitCustomMove(move: Move): Promise<void> {
   }
 }
 
-function renderCustomResult(): void {
-  const room = activeRoom;
-  if (room === undefined) {
-    return;
-  }
-
-  const ownMove = customMoves.get(room.participantId);
-  const opponent = room.snapshot.participants.find(
-    (participant) =>
-      participant.kind === "player" && participant.id !== room.participantId,
-  );
-  const opponentMove =
-    opponent === undefined ? undefined : customMoves.get(opponent.id);
-  if (ownMove === undefined || opponentMove === undefined) {
-    customResult.textContent =
-      ownMove === undefined
-        ? "手を選ぶと、相手の入力を待ちます。"
-        : `${MOVE_LABELS[ownMove]}を選択しました。相手の手を待っています。`;
-    return;
-  }
-
-  customResult.textContent = formatCustomResult(ownMove, opponentMove);
-}
-
-async function submitRankedMove(move: Move, resend: boolean): Promise<void> {
-  const current = getClient();
-  const room = activeRoom?.snapshot.room;
-  if (activeMode !== "ranked" || room?.kind !== "match") {
-    return;
-  }
-
-  selectedRankedMove = move;
-  setRankedMoveButtonsDisabled(true);
-  try {
-    const response = await current.request<RpsResultResponse>(
-      `/v1/demo/rps/matches/${encodeURIComponent(room.matchId)}/move`,
-      {
-        method: "POST",
-        body: {
-          move,
-          requestId: createRequestId(resend ? "ranked-resend" : "ranked-move"),
-        },
-      },
-    );
-    if (activeRoom?.snapshot.room.id !== room.id) return;
-    if (response.result !== null) stopRankedPolling?.();
-    renderRankedResult(response);
-  } catch (error) {
-    if (activeRoom?.snapshot.room.id === room.id) showError(error);
-  } finally {
-    if (activeRoom?.snapshot.room.id === room.id)
-      setRankedMoveButtonsDisabled(false);
-  }
-}
-
-function startRankedPolling(matchId: string): void {
-  stopRankedPolling?.();
-  stopRankedPolling = pollRankedResult(
-    matchId,
-    (path) => getClient().request<RpsResultResponse>(path),
-    renderRankedResult,
-  );
-}
-
-function renderRankedResult(response: RpsResultResponse): void {
-  if (response.result === null) {
-    rankedResult.textContent =
-      response.yourMove === null
-        ? "手を選ぶと、相手の入力を待ちます。"
-        : `${MOVE_LABELS[response.yourMove]}を送信しました。相手の手を待っています。`;
-    return;
-  }
-
-  rankedResend.classList.remove("hidden");
-  void refreshRating();
-  const labels = `${MOVE_LABELS[response.yourMove ?? "rock"]} vs ${MOVE_LABELS[response.opponentMove ?? "rock"]}`;
-  const outcome =
-    response.result.outcome === "draw"
-      ? "引き分け"
-      : response.result.outcome === "win"
-        ? "あなたの勝ち"
-        : "あなたの負け";
-  const applied =
-    response.result.applied === false
-      ? "（再送。ELOは二重更新されていません）"
-      : "（ELOを更新しました）";
-  rankedResult.textContent = `${labels}：${outcome} ${applied}`;
-}
-
-async function refreshRating(): Promise<void> {
-  if (client === undefined) {
-    return;
-  }
-
-  try {
-    const rating = await client.getRating(RANKED_POOL.id);
-    rankedRating.textContent = String(Math.round(rating.value));
-  } catch {
-    rankedRating.textContent = "未取得";
-  }
-}
-
-async function leaveRoom(showNotice = true): Promise<void> {
-  stopRankedPolling?.();
+async function leaveRoom(showNotice = true, logout = false): Promise<boolean> {
+  if (!(await session.leaveRoom(logout))) return false;
   const room = activeRoom;
   const mode = activeMode;
   activeRoom = undefined;
@@ -572,14 +466,6 @@ async function leaveRoom(showNotice = true): Promise<void> {
   }
   roomUnsubscribers = [];
 
-  if (room !== undefined && !room.closed) {
-    try {
-      await room.leave({ requestId: createRequestId("leave") });
-    } catch {
-      // 切断済みならサーバー側の切断猶予へ任せます。
-    }
-  }
-
   customRoomInfo.classList.add("hidden");
   rankedRoomInfo.classList.add("hidden");
   if (room !== undefined && mode === "ranked") {
@@ -588,24 +474,17 @@ async function leaveRoom(showNotice = true): Promise<void> {
   if (showNotice) {
     setNotice("ルームを退出しました。", "success");
   }
+  return true;
 }
 
 async function logout(): Promise<void> {
-  await leaveRoom(false);
+  await leaveRoom(false, true);
   await cancelRankedQueue();
   client?.dispose();
   client = undefined;
   sessionPlayer.textContent = "未接続";
   appScreen.classList.add("hidden");
   loginScreen.classList.remove("hidden");
-}
-
-function setRankedMoveButtonsDisabled(disabled: boolean): void {
-  for (const button of document.querySelectorAll<HTMLButtonElement>(
-    "[data-ranked-move]",
-  )) {
-    button.disabled = disabled;
-  }
 }
 
 function getClient(): DemoClient {

@@ -276,6 +276,22 @@ describe("ローカルデモのブラウザUI", () => {
   });
 });
 describe("ローカルデモの失敗・取消フロー", () => {
+  it("退出失敗を表示してルームを保持し、再試行できる", async () => {
+    await boot();
+    element("player-input").value = "alice";
+    await element("login-form").fire("submit");
+    await element("custom-create-form").fire("submit");
+    customRoom.leave.mockRejectedValueOnce(new Error("退出失敗"));
+    await element("custom-leave").fire("click");
+    expect(element("notice").textContent).toContain("退出失敗");
+    expect(element("custom-room-info").classList.contains("hidden")).toBe(
+      false,
+    );
+    await element("custom-leave").fire("click");
+    expect(customRoom.leave).toHaveBeenCalledTimes(2);
+    expect(element("custom-room-info").classList.contains("hidden")).toBe(true);
+  });
+
   it("カスタムルーム参加失敗を表示する", async () => {
     await boot();
     element("player-input").value = "alice";
