@@ -7,7 +7,11 @@ import type {
   MatchCandidate,
   NormalizedMatchmakingSearchPolicy,
 } from "@flarelobby/core";
-import type { MatchmakingSearchResult, PoolRow } from "./MatchTypes.js";
+import type {
+  MatchmakingSearchResult,
+  PoolRow,
+  TicketRow,
+} from "./MatchTypes.js";
 import { toPool, parseSearchPolicy, deepFreeze } from "./MatchInput.js";
 import type { TicketPersistence } from "./TicketPersistence.js";
 
@@ -43,7 +47,9 @@ export class MatchSearch {
     // 上限到達時だけ追加探索を予約。成立がなければ再予約せず、DO 再生成後も継続できる。
     if (reserve) {
       const next =
-        selected.length === policy.maxMatchesPerSearch &&
+        selected.length > 0 &&
+        (selected.length === policy.maxMatchesPerSearch ||
+          rows.length === policy.maxTicketsPerSearch) &&
         progress !== undefined &&
         progress.waitingCount >= 2
           ? nowMs + 1
@@ -56,7 +62,14 @@ export class MatchSearch {
         pool.continueSearchAt = next;
       }
     }
-    return this.createSearchResult(pool, policy, nowMs, selected, rows.length);
+    return this.createSearchResult(
+      pool,
+      policy,
+      nowMs,
+      selected,
+      rows,
+      reserve && selected.length > 0,
+    );
   }
 
   public searchAndReserveCandidatesAt(nowMs: number): MatchmakingSearchResult {
@@ -68,12 +81,14 @@ export class MatchSearch {
     policy: NormalizedMatchmakingSearchPolicy,
     nowMs: number,
     candidates: readonly MatchmakingCandidateEvaluation[],
-    inspectedTicketCount: number,
+    rows: readonly TicketRow[],
+    changed: boolean,
   ): MatchmakingSearchResult {
     const nextSearchAt = this.getNextSearchAtForWaitingTickets(
       nowMs,
       policy,
       pool.continueSearchAt,
+      changed ? undefined : rows,
     );
 
     return deepFreeze({
@@ -81,7 +96,7 @@ export class MatchSearch {
       searchPolicy: policy,
       searchedAt: new Date(nowMs).toISOString(),
       candidates,
-      inspectedTicketCount,
+      inspectedTicketCount: rows.length,
       nextSearchAt:
         nextSearchAt === null ? null : new Date(nextSearchAt).toISOString(),
     });
@@ -91,11 +106,8 @@ export class MatchSearch {
     nowMs: number,
     policy: NormalizedMatchmakingSearchPolicy,
     continueSearchAt: number | null,
+    rows = this.store.readWaitingTicketRows(policy.maxTicketsPerSearch, nowMs),
   ): number | null {
-    const rows = this.store.readWaitingTicketRows(
-      policy.maxTicketsPerSearch,
-      nowMs,
-    );
     let nextSearchAt = rows.length >= 2 ? continueSearchAt : null;
 
     for (const row of rows) {
@@ -166,7 +178,13 @@ export class MatchSearch {
     return true;
   }
 
-  public async synchronizeAlarm(): Promise<void> {
+  public async synchronizeAlarm(queueShrank = false): Promise<void> {
+    // 先頭の削除で探索上限の外にいた組が入る。次の探索で一度だけ消費する。
+    if (queueShrank)
+      this.ctx.storage.sql.exec(
+        "UPDATE flarelobby_matchmaking_pools SET continue_search_at = ? WHERE singleton_id = 1",
+        Date.now() + 1,
+      );
     const nextExpiry = this.ctx.storage.sql
       .exec<{ nextExpiresAt: number | null }>(
         `SELECT MIN(expires_at_ms) AS nextExpiresAt

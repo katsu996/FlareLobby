@@ -211,4 +211,14 @@ export function migrateMatchPoolSchema(sql: SqlStorage): void {
       Date.now(),
     );
   }
+
+  if (currentVersion < 7) {
+    sql.exec(
+      `CREATE INDEX IF NOT EXISTS idx_flarelobby_matchmaking_waiting_order
+        ON flarelobby_matchmaking_tickets (queued_at, ticket_id)
+        WHERE status = 'waiting' AND queued_at IS NOT NULL;
+      INSERT INTO flarelobby_matchmaking_schema_migrations (version, applied_at) VALUES (7, ?)`,
+      Date.now(),
+    );
+  }
 }

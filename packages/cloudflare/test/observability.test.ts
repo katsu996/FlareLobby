@@ -124,7 +124,36 @@ describe("観測基盤", () => {
     expect(output).not.toContain("secret-token");
     expect(output).not.toContain("ゲームメッセージ本文");
     expect(points).toHaveLength(1);
-    expect(points[0]?.indexes).toContain("match_wait_time_ms");
+    expect(points[0]?.indexes).toEqual(["flarelobby.v1"]);
+    expect(points[0]?.blobs?.slice(1)).toEqual([
+      "match_wait_time_ms",
+      "matchmaking.match",
+      "success",
+    ]);
+  });
+
+  it("既定の下流 Sink も Gateway のサンプリング除外を尊重する", () => {
+    const points: RecordedPoint[] = [];
+    const lines: string[] = [];
+    const sink = createRecordingSink(points, lines);
+    const context = readObservabilityContext(
+      attachObservabilityHeaders(
+        new Request("https://example.test"),
+        createObservabilityContext(undefined, {
+          logSampleRate: 0,
+          analyticsSampleRate: 0,
+        }),
+      ),
+    );
+    sink.log({
+      context,
+      operation: "room.connect",
+      startedAt: Date.now(),
+      result: "success",
+    });
+    sink.metric({ context, name: "match_succeeded", value: 1 });
+    expect(lines).toHaveLength(0);
+    expect(points).toHaveLength(0);
   });
 
   it("観測先の書込み失敗で主要処理を失敗させない", async () => {

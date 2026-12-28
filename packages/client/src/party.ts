@@ -12,6 +12,7 @@ import {
   createRequestId,
   type JoinTransport,
 } from "./internal.js";
+import { EventSession } from "./connection/event-session.js";
 import { throwIfAborted } from "./connection/timeout.js";
 import {
   EventReconnect,
@@ -115,7 +116,8 @@ export interface PartyRequestOptions {
 }
 
 /** 招待受諾で参加するときのオプションです。 */
-export interface PartyJoinOptions extends PartyRequestOptions {}
+export interface PartyJoinOptions
+  extends PartyRequestOptions, PartyOperationOptions {}
 
 /** 退出・移譲・解散など、操作系リクエストの共通オプションです。 */
 export interface PartyOperationOptions {
@@ -313,7 +315,8 @@ export function createPartyApi<TApp extends AnyFlareLobbyApp = FlareLobbyApp>(
       const reconnect = normalizeRoomReconnectOptions(
         options.reconnect ?? transport.reconnectOptions,
       );
-      const requestId = createRequestId(transport.requestIdFactory);
+      const requestId =
+        options.requestId ?? createRequestId(transport.requestIdFactory);
       const path = `${createPartyPath(invite.partyId)}/members`;
       const body: JsonValue = { requestId, token: invite.token };
       const raw = await transport.postJoin(
@@ -348,9 +351,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
   private readonly reconnect: EventReconnect;
   private readonly updateListeners = new Set<PartyUpdateListener>();
   private readonly statusListeners = new Set<PartyConnectionStatusListener>();
-  private connection: RawJsonEventConnection | undefined;
-  private unsubscribeMessages: () => void = (): void => undefined;
-  private unsubscribeClose: () => void = (): void => undefined;
+  private readonly session = new EventSession();
   private connectionStatusState: PartyConnectionStatus = "disconnected";
   private lastSequence = 0;
   private stopped = false;
@@ -543,6 +544,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     return this.transport
       .startQueue(pool, { ...options, partyId: this.id })
       .then((ticket) => {
+        if (isTerminalStatus(ticket.status)) return ticket;
         this.activeQueueTicket = ticket;
         ticket.onStatusChange(() => {
           if (
@@ -610,12 +612,22 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
       requestSignalOptions(signal),
     );
 
-    if (this.stopped) {
+    if (this.stopped || this.dissolvedState) {
       connection.close(1000, "party closed");
       return;
     }
 
-    this.attachConnection(connection);
+    if (
+      !this.session.attach(
+        connection,
+        () => connection.onMessage((value) => this.handlePayload(value)),
+        (error) => {
+          this.setConnectionStatus("disconnected");
+          this.reconnect.schedule(error);
+        },
+      )
+    )
+      return;
     this.reconnect.reset();
     this.setConnectionStatus("connected");
   }
@@ -624,18 +636,6 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     const after =
       this.lastSequence > 0 ? `?after=${String(this.lastSequence)}` : "";
     return `${createPartyPath(this.id)}/events/ws${after}`;
-  }
-
-  private attachConnection(connection: RawJsonEventConnection): void {
-    this.unsubscribeMessages();
-    this.unsubscribeClose();
-    this.connection = connection;
-    this.unsubscribeMessages = connection.onMessage((value) => {
-      this.handlePayload(value);
-    });
-    this.unsubscribeClose = connection.onClose((error) => {
-      this.handleConnectionClosed(connection, error);
-    });
   }
 
   private handlePayload(value: JsonValue): void {
@@ -706,33 +706,17 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     this.onSettled?.();
   }
 
-  private handleConnectionClosed(
-    connection: RawJsonEventConnection,
-    error: FlareLobbyErrorType,
-  ): void {
-    /* v8 ignore next -- 切断時は購読解除が先行するため、停止・差替・解散後の通知は届かない防御です。 */
-    if (this.stopped || connection !== this.connection || this.dissolvedState) {
-      return;
-    }
-
-    this.setConnectionStatus("disconnected");
-    this.reconnect.schedule(error);
-  }
-
   private requestResync(): void {
     /* v8 ignore next -- 破棄・解散時は接続購読が外れるため、不整合通知は現役接続のみの防御です。 */
     if (this.stopped || this.dissolvedState) {
       return;
     }
 
-    this.connection?.close(1000, "party resync");
+    this.session.resync("party resync");
   }
 
   private stopConnection(): void {
-    this.unsubscribeMessages();
-    this.unsubscribeClose();
-    this.connection?.close(1000, "party settled");
-    this.connection = undefined;
+    this.session.stop("party settled");
     this.reconnect.cancel();
     this.setConnectionStatus("disconnected");
   }

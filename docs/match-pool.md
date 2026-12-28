@@ -91,7 +91,7 @@ await pool.initialize({
 一時的な Room RPC・ストレージ障害は指数バックオフで自動再試行し、Alarm も
 次回試行時刻へ更新します。Durable Object のインスタンスが再生成されても、
 `pending` または期限切れの `initializing` 成立意図を SQLite から読み直して
-処理を再開します。最大試行回数を超えた成立意図は `failed` になり、まだ
+処理を再開します。古い試行の RPC 応答は新しい試行の状態を変更しません。最大試行回数を超えた成立意図は `failed` になり、まだ
 `reserved` のチケットは `cancelled` へ解放されます。
 
 ## 冪等性と競合
@@ -102,7 +102,7 @@ await pool.initialize({
 
 ## 期限と通知
 
-待機チケットの既定 TTL は 90 秒（`DEFAULT_MATCHMAKING_TICKET_TTL_MS`）です。
+待機チケットの既定 TTL は 90 秒（`DEFAULT_MATCHMAKING_TICKET_TTL_MS`）です。キャンセルや期限切れで探索範囲が変わり、対象に 2 枚以上残っていれば、次の検索幅切替を待たずに再探索します。
 Pool ごとに Alarm は 1 個だけ使い、チケット期限・検索幅切替・成立再試行・Party 凍結解除再試行の最も早い時刻へ設定します。処理が残っていなければ Alarm を削除します。期限処理は `waiting` または `creating` の行だけを `expired` へ遷移させるため、Alarm の再試行で同じイベントを重複生成しません。
 
 `getTicketEvents()` はチケット状態、待機数・有効数、イベント発生時点の検索幅を含む永続イベントを返します。Durable Object の `fetch()` へ `/v1/matchmaking/tickets/{ticketId}/events` または `/ws` で WebSocket 接続すると、同じイベントを JSON プロトコル v1 の `matchmaking.ticket` イベントとして受信できます。イベントの `sequence` は Pool 全体で採番されるため、特定チケットの履歴には数値の飛びが含まれることがあります。接続には Gateway の署名済み主体トークンが必要です。

@@ -1,8 +1,60 @@
 import { env } from "cloudflare:test";
+import type { ParticipantRow, RoomRow } from "../src/room.js";
 import {
   createGatewayPrincipalEnvelope,
   type RoomInitializationOptions,
 } from "../src/index.js";
+
+export const NOW = "2026-08-11T00:00:00.000Z";
+
+export function roomPrincipal(id: string) {
+  return createGatewayPrincipal(id, `${id}-player`);
+}
+
+export function roomRow(overrides: Partial<RoomRow> = {}): RoomRow {
+  return {
+    roomId: "room-1",
+    kind: "custom",
+    invitationCode: "ABC123",
+    visibility: "public",
+    matchId: null,
+    poolJson: null,
+    settingsJson: "{}",
+    metadataJson: "{}",
+    state: "waiting",
+    stateStartedAt: NOW,
+    revision: 1,
+    hostParticipantId: "participant-1",
+    hostPlayerId: "principal-1-player",
+    maxPlayers: 4,
+    maxSpectators: 0,
+    minimumPlayers: 1,
+    requireAllPlayersReady: 1,
+    joinMethod: null,
+    joinPasswordSalt: null,
+    joinPasswordHash: null,
+    finishedRoomRetentionMs: 0,
+    createdAt: Date.parse(NOW),
+    resumeTokenTtlMs: 3_600_000,
+    disconnectGracePeriodMs: 0,
+    eventHistoryLimit: 100,
+    processedCommandRetentionMs: 60_000,
+    ...overrides,
+  };
+}
+
+export function participantRow(
+  overrides: Partial<ParticipantRow> = {},
+): ParticipantRow {
+  return {
+    participantId: "participant-1",
+    kind: "player",
+    playerId: "principal-1-player",
+    teamId: null,
+    ready: 0,
+    ...overrides,
+  };
+}
 
 export function createRoomOptions(
   roomId: string,

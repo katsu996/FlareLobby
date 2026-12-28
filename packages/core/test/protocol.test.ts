@@ -232,6 +232,22 @@ describe("JSON 通信プロトコル v1", () => {
       ).ok,
     ).toBe(true);
 
+    const data = buildCommand({ settings: { toJSON: "data" } });
+    expect(validateProtocolMessage(data).ok).toBe(true);
+    expectProtocolError(
+      validateProtocolMessage(buildCommand({ toJSON: () => "changed" })),
+      "INVALID_PAYLOAD",
+    );
+    const items = Object.defineProperty([1], "0", {
+      get() {
+        throw new Error("配列のアクセサを実行してはいけません");
+      },
+    });
+    expectProtocolError(
+      validateProtocolMessage(buildCommand(items)),
+      "INVALID_PAYLOAD",
+    );
+
     // 列挙されない own toJSON は JSON.stringify の挙動を変えるため拒否する。
     const hiddenToJson: Record<string, unknown> = { ready: true };
     Object.defineProperty(hiddenToJson, "toJSON", {

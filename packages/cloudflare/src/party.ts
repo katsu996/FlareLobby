@@ -219,23 +219,7 @@ export class PartyDurableObject extends DurableObject<Env> {
     await this.claimMembership(principal.playerId, this.partyName);
 
     const now = Date.now();
-    this.ctx.storage.sql.exec(
-      `INSERT INTO flarelobby_party_state (
-         singleton_id, party_id, revision, max_party_size,
-         queued_ticket_id, queued_pool_key, created_at, updated_at
-       ) VALUES (1, ?, 1, ?, NULL, NULL, ?, ?)`,
-      this.partyName,
-      normalized.maxPartySize,
-      now,
-      now,
-    );
-    this.ctx.storage.sql.exec(
-      `INSERT INTO flarelobby_party_members (party_id, player_id, role, joined_at)
-       VALUES (?, ?, 'leader', ?)`,
-      this.partyName,
-      principal.playerId,
-      new Date(now).toISOString(),
-    );
+    this.store.createParty(normalized.maxPartySize, principal.playerId, now);
 
     const snapshot = this.store.requireSnapshot();
     this.appendEvent("created", now);
@@ -301,18 +285,7 @@ export class PartyDurableObject extends DurableObject<Env> {
       expiresAt: new Date(expiresAtMs).toISOString(),
       createdAt: new Date(now).toISOString(),
     });
-    this.ctx.storage.sql.exec(
-      `INSERT INTO flarelobby_party_invites (
-         party_id, player_id, token, expires_at_ms, used_at_ms, created_at
-       ) VALUES (?, ?, ?, ?, NULL, ?)
-       ON CONFLICT(party_id, player_id) DO UPDATE SET token = excluded.token,
-         expires_at_ms = excluded.expires_at_ms, used_at_ms = NULL, created_at = excluded.created_at`,
-      this.partyName,
-      invite.playerId,
-      invite.token,
-      expiresAtMs,
-      now,
-    );
+    this.store.saveInvite(invite);
     this.store.bumpRevision(now);
     this.appendEvent("invite_created", now);
     this.store.recordProcessedCommand({
@@ -386,21 +359,7 @@ export class PartyDurableObject extends DurableObject<Env> {
     await this.claimMembership(principal.playerId, this.partyName);
 
     const now = Date.now();
-    this.ctx.storage.sql.exec(
-      `UPDATE flarelobby_party_invites SET used_at_ms = ?
-       WHERE party_id = ? AND player_id = ? AND token = ?`,
-      now,
-      this.partyName,
-      principal.playerId,
-      normalized.token,
-    );
-    this.ctx.storage.sql.exec(
-      `INSERT INTO flarelobby_party_members (party_id, player_id, role, joined_at)
-       VALUES (?, ?, 'member', ?)`,
-      this.partyName,
-      principal.playerId,
-      new Date(now).toISOString(),
-    );
+    this.store.acceptInvite(principal.playerId, normalized.token, now);
     this.store.bumpRevision(now);
     const snapshot = this.store.requireSnapshot();
     this.appendEvent("member_joined", now);
@@ -461,18 +420,13 @@ export class PartyDurableObject extends DurableObject<Env> {
     if (remaining < 2) {
       this.dissolveInternal();
     } else {
-      this.removeMember(leavingPlayerId);
+      this.store.removeMember(leavingPlayerId);
       if (wasLeader) {
         // リーダーの自発的退出では解散せず、最古参メンバーへ権限を移譲します
         // (ADR-0005)。readMemberRows() は参加時刻の昇順で返します。
         const nextLeader = this.store.readMemberRows()[0];
         if (nextLeader !== undefined) {
-          this.ctx.storage.sql.exec(
-            `UPDATE flarelobby_party_members SET role = 'leader'
-           WHERE party_id = ? AND player_id = ?`,
-            this.partyName,
-            nextLeader.playerId,
-          );
+          this.store.updateLeader(nextLeader.playerId);
         }
       }
       const now = Date.now();
@@ -525,17 +479,7 @@ export class PartyDurableObject extends DurableObject<Env> {
     }
 
     const now = Date.now();
-    this.ctx.storage.sql.exec(
-      `UPDATE flarelobby_party_members SET role = 'member'
-       WHERE party_id = ? AND role = 'leader'`,
-      this.partyName,
-    );
-    this.ctx.storage.sql.exec(
-      `UPDATE flarelobby_party_members SET role = 'leader'
-       WHERE party_id = ? AND player_id = ?`,
-      this.partyName,
-      normalized.targetPlayerId,
-    );
+    this.store.updateLeader(normalized.targetPlayerId);
     this.store.bumpRevision(now);
     const snapshot = this.store.requireSnapshot();
     this.appendEvent("leader_transferred", now);
@@ -679,14 +623,7 @@ export class PartyDurableObject extends DurableObject<Env> {
     }
 
     const now = Date.now();
-    this.ctx.storage.sql.exec(
-      `UPDATE flarelobby_party_state
-       SET queued_ticket_id = ?, queued_pool_key = ?, updated_at = ?
-       WHERE singleton_id = 1`,
-      options.ticketId,
-      options.poolKey,
-      now,
-    );
+    this.store.setQueue(options.ticketId, options.poolKey, now);
     this.store.bumpRevision(now);
     const snapshot = this.store.requireSnapshot();
     this.appendEvent("queue_started", now);
@@ -711,12 +648,7 @@ export class PartyDurableObject extends DurableObject<Env> {
       return;
     }
     const now = Date.now();
-    this.ctx.storage.sql.exec(
-      `UPDATE flarelobby_party_state
-       SET queued_ticket_id = NULL, queued_pool_key = NULL, updated_at = ?
-       WHERE singleton_id = 1`,
-      now,
-    );
+    this.store.setQueue(null, null, now);
     this.store.bumpRevision(now);
     this.appendEvent("queue_ended", now);
     await this.synchronizeAlarm();
@@ -726,12 +658,7 @@ export class PartyDurableObject extends DurableObject<Env> {
   public override async alarm(): Promise<void> {
     const now = Date.now();
     this.store.purgeCommands(now);
-    const removed = this.ctx.storage.sql.exec(
-      `DELETE FROM flarelobby_party_invites
-       WHERE party_id = ? AND (used_at_ms IS NOT NULL OR expires_at_ms <= ?) RETURNING used_at_ms`,
-      this.partyName,
-      now,
-    );
+    const expired = this.store.purgeInvites(now);
     const state = this.store.readStateRow();
     if (
       state !== undefined &&
@@ -739,10 +666,7 @@ export class PartyDurableObject extends DurableObject<Env> {
       state.updatedAt + DEFAULT_PARTY_IDLE_TTL_MS <= now
     ) {
       this.dissolveInternal();
-    } else if (
-      state &&
-      removed.toArray().some((row) => row["used_at_ms"] === null)
-    ) {
+    } else if (state && expired) {
       this.store.bumpRevision(state.updatedAt);
       this.appendEvent("invite_expired", now);
     }
@@ -817,7 +741,7 @@ export class PartyDurableObject extends DurableObject<Env> {
     nextPartyId: string,
   ): Promise<void> {
     // 外部 claim 前に補償を予約。途中で停止した場合も所属先が一致するときだけ解除する。
-    this.queueMembershipRelease(playerId);
+    this.store.queueMembershipRelease(playerId);
     await this.synchronizeAlarm();
     const registry = this.env.FLARE_LOBBY_PARTY_MEMBERSHIPS.getByName(playerId);
     const claimed = await registry.claim(playerId, null, nextPartyId);
@@ -828,31 +752,17 @@ export class PartyDurableObject extends DurableObject<Env> {
     }
   }
 
-  private queueMembershipRelease(playerId: string): void {
-    this.ctx.storage.sql.exec(
-      "INSERT OR IGNORE INTO flarelobby_party_releases (player_id) VALUES (?)",
-      playerId,
-    );
-  }
-
   private async flushMembershipReleases(): Promise<void> {
     await this.serializeMembership(async () => {
       await this.synchronizeAlarm();
-      const pending = this.ctx.storage.sql
-        .exec<{ playerId: string }>(
-          "SELECT player_id AS playerId FROM flarelobby_party_releases LIMIT 64",
-        )
-        .toArray();
+      const pending = this.store.pendingReleases(64);
       for (const { playerId } of pending) {
         try {
           if (!this.isMember(playerId))
             await this.env.FLARE_LOBBY_PARTY_MEMBERSHIPS.getByName(
               playerId,
             ).release(playerId, this.partyName);
-          this.ctx.storage.sql.exec(
-            "DELETE FROM flarelobby_party_releases WHERE player_id=?",
-            playerId,
-          );
+          this.store.finishRelease(playerId);
         } catch {
           console.warn("Party 所属解除を Alarm で再試行します。");
         }
@@ -877,20 +787,12 @@ export class PartyDurableObject extends DurableObject<Env> {
     }
   }
 
-  private removeMember(playerId: string): void {
-    this.queueMembershipRelease(playerId);
-    this.ctx.storage.sql.exec(
-      "DELETE FROM flarelobby_party_members WHERE party_id=? AND player_id=?",
-      this.partyName,
-      playerId,
-    );
-  }
-
   private dissolveInternal(): PartySnapshot {
     const now = Date.now();
     this.store.bumpRevision(now);
     const before = this.store.requireSnapshot();
-    for (const member of before.members) this.removeMember(member.playerId);
+    for (const member of before.members)
+      this.store.removeMember(member.playerId);
     const dissolved: PartySnapshot = Object.freeze({
       ...before,
       members: [],
@@ -899,13 +801,7 @@ export class PartyDurableObject extends DurableObject<Env> {
     });
     this.appendEventWithSnapshot("dissolved", dissolved, now);
     // 解散済みパーティーは識別単位ごと削除し、以降の参照は存在しない扱いにします。
-    this.ctx.storage.sql.exec(
-      `DELETE FROM flarelobby_party_invites WHERE party_id = ?`,
-      this.partyName,
-    );
-    this.ctx.storage.sql.exec(
-      `DELETE FROM flarelobby_party_state WHERE singleton_id = 1`,
-    );
+    this.store.deletePartyState();
     return dissolved;
   }
 
@@ -959,22 +855,13 @@ export class PartyDurableObject extends DurableObject<Env> {
   }
 
   private async synchronizeAlarm(): Promise<void> {
-    const nextInviteExpiry = this.ctx.storage.sql
-      .exec<{ nextExpiresAt: number | null }>(
-        `SELECT MIN(expires_at_ms) AS nextExpiresAt
-         FROM flarelobby_party_invites
-         WHERE party_id = ? AND used_at_ms IS NULL`,
-        this.partyName,
-      )
-      .one().nextExpiresAt;
+    const nextInviteExpiry = this.store.nextInviteExpiry();
     const state = this.store.readStateRow();
     const idleCleanupAt =
       state === undefined || state.queuedTicketId !== null
         ? null
         : state.updatedAt + DEFAULT_PARTY_IDLE_TTL_MS;
-    const releaseAt = this.ctx.storage.sql
-      .exec("SELECT 1 FROM flarelobby_party_releases LIMIT 1")
-      .toArray().length
+    const releaseAt = this.store.pendingReleases(1).length
       ? Date.now() + 5000
       : null;
     const candidates = [

@@ -42,7 +42,10 @@ import {
   normalizeNow,
   deepFreeze,
 } from "./MatchInput.js";
-import type { TicketPersistence } from "./TicketPersistence.js";
+import {
+  MATCH_INTENT_COLUMNS,
+  type TicketPersistence,
+} from "./TicketPersistence.js";
 import type { MatchSearch } from "./MatchSearch.js";
 
 export class MatchSettlement {
@@ -85,23 +88,8 @@ export class MatchSettlement {
       this.ensureMatchIntentsForReservedTickets(now);
 
       const rows = this.ctx.storage.sql
-        .exec<MatchIntentRow>(
-          `SELECT
-          match_id AS matchId,
-          candidate_id AS candidateId,
-          pool_id AS poolId,
-          room_id AS roomId,
-          candidate_json AS candidateJson,
-          initialization_json AS initializationJson,
-          status,
-          attempt_count AS attemptCount,
-          max_attempts AS maxAttempts,
-          next_attempt_at AS nextAttemptAt,
-          last_error_code AS lastErrorCode,
-          result_json AS resultJson,
-          created_at AS createdAt,
-          updated_at AS updatedAt,
-          completed_at AS completedAt
+        .exec<{ matchId: string }>(
+          `SELECT match_id AS matchId
          FROM flarelobby_matchmaking_match_intents
          WHERE status IN ('pending', 'initializing')
            AND next_attempt_at IS NOT NULL
@@ -230,7 +218,7 @@ export class MatchSettlement {
     this.completeMatchIntent(result);
     await this.store.releaseTicketQueues([first, second]);
 
-    await this.search.synchronizeAlarm();
+    if (verifyRoom) await this.search.synchronizeAlarm();
 
     const matchedFirst = this.store.readTicket(firstId);
     const matchedSecond = this.store.readTicket(secondId);
@@ -342,22 +330,7 @@ export class MatchSettlement {
            AND status IN ('pending', 'initializing')
            AND next_attempt_at IS NOT NULL
            AND next_attempt_at <= ?
-         RETURNING
-           match_id AS matchId,
-           candidate_id AS candidateId,
-           pool_id AS poolId,
-           room_id AS roomId,
-           candidate_json AS candidateJson,
-           initialization_json AS initializationJson,
-           status,
-           attempt_count AS attemptCount,
-           max_attempts AS maxAttempts,
-           next_attempt_at AS nextAttemptAt,
-           last_error_code AS lastErrorCode,
-           result_json AS resultJson,
-           created_at AS createdAt,
-           updated_at AS updatedAt,
-           completed_at AS completedAt`,
+         RETURNING ${MATCH_INTENT_COLUMNS}`,
         retryAt,
         nowMs,
         matchId,
@@ -372,24 +345,24 @@ export class MatchSettlement {
     intent: MatchIntentRow,
     observability?: FlareLobbyObservabilityContext,
   ): Promise<void> {
-    const current = this.store.readMatchIntentByMatchId(intent.matchId);
-
-    if (current === undefined || current.status !== "initializing") {
-      return;
-    }
-
     try {
       const initialization = parseStoredRoomInitialization(
-        current.initializationJson,
+        intent.initializationJson,
       );
       const room = this.env.FLARE_LOBBY_ROOMS.getByName(
-        current.roomId,
+        intent.roomId,
       ) as unknown as MatchRoomGatewayStub;
       const snapshot = await room.initialize({
         ...initialization,
         ...(observability === undefined ? {} : { observability }),
       });
-      const result = this.createMatchResultFromSnapshot(current, snapshot);
+      const latest = this.store.readMatchIntentByMatchId(intent.matchId);
+      if (
+        latest?.status !== "initializing" ||
+        latest.attemptCount !== intent.attemptCount
+      )
+        return;
+      const result = this.createMatchResultFromSnapshot(intent, snapshot);
 
       // Room の初期化が成功した後にだけチケットを matched へ進めます。
       await this.applyMatchResult(
@@ -400,34 +373,29 @@ export class MatchSettlement {
       );
     } catch (error) {
       const code = getMatchSettlementErrorCode(error);
-      const latest = this.store.readMatchIntentByMatchId(intent.matchId);
-
-      if (latest === undefined || latest.status === "matched") {
-        return;
-      }
-
       if (
         !isRetryableMatchSettlementError(code) ||
-        latest.attemptCount >= latest.maxAttempts
+        intent.attemptCount >= intent.maxAttempts
       ) {
-        await this.failMatchIntent(latest, code);
+        await this.failMatchIntent(intent, code);
         return;
       }
 
       const nowMs = Date.now();
       const nextAttemptAt =
-        nowMs + getMatchSettlementRetryDelay(latest.attemptCount);
+        nowMs + getMatchSettlementRetryDelay(intent.attemptCount);
       this.ctx.storage.sql.exec(
         `UPDATE flarelobby_matchmaking_match_intents
          SET status = 'pending',
              next_attempt_at = ?,
              last_error_code = ?,
              updated_at = ?
-         WHERE match_id = ? AND status = 'initializing'`,
+         WHERE match_id = ? AND status = 'initializing' AND attempt_count = ?`,
         nextAttemptAt,
         code,
         nowMs,
-        latest.matchId,
+        intent.matchId,
+        intent.attemptCount,
       );
     }
   }
@@ -488,17 +456,20 @@ export class MatchSettlement {
     code: FlareLobbyErrorCode,
   ): Promise<void> {
     const nowMs = Date.now();
-    this.ctx.storage.sql.exec(
+    const failed = this.ctx.storage.sql.exec(
       `UPDATE flarelobby_matchmaking_match_intents
        SET status = 'failed',
            next_attempt_at = NULL,
            last_error_code = ?,
            updated_at = ?
-       WHERE match_id = ? AND status <> 'matched'`,
+       WHERE match_id = ? AND status = 'initializing' AND attempt_count = ?`,
       code,
       nowMs,
       intent.matchId,
+      intent.attemptCount,
     );
+    // RPC 中に次の試行が開始された場合は予約もそのまま残す。
+    if (!failed.rowsWritten) return;
 
     await this.releaseReservedCandidate(
       parseCandidate(intent.candidateJson),

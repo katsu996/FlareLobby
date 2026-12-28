@@ -16,7 +16,6 @@ import { ensureRatingSchema } from "./rating-schema.js";
 export { ensureRatingSchema };
 import {
   ensureRatingRows,
-  readTeamRatingState,
   requireRatingRow,
   findExistingTeamMatch,
   resolveExistingTeamMatch,
@@ -33,7 +32,7 @@ import {
   toRating,
   isRatingAlgorithm,
   prepareRatingUpdates,
-  resultChanges,
+  ratingBatchApplied,
   normalizeRatingError,
   isRatingResult,
   isRecord,
@@ -220,7 +219,7 @@ export async function getPartyRatings(
   const config = normalizeRatingConfiguration(configuration);
   await ensureRatingSchema(database);
   await ensureRatingRows(database, normalizedPool, ids, config);
-  const [, rows] = await readTeamRatingState(database, normalizedPool, ids);
+  const [, rows] = await readRatingState(database, normalizedPool, ids);
   if (!rows) throw new FlareLobbyError("CONNECTION_FAILED");
   const byId = new Map(rows.map((row) => [row.playerId, row]));
   return memberIds.map((id) => toRating(requireRatingRow(byId.get(id))));
@@ -273,11 +272,15 @@ export async function registerMatchResult(
   );
 
   for (let attempt = 0; attempt <= retryCount; attempt += 1) {
-    const [season, ratingA, ratingB] = await readRatingState(
-      database,
-      normalizedPool,
+    const [season, ratings] = await readRatingState(database, normalizedPool, [
       normalizedInput.playerAId,
       normalizedInput.playerBId,
+    ]);
+    const ratingA = ratings?.find(
+      (row) => row.playerId === normalizedInput.playerAId,
+    );
+    const ratingB = ratings?.find(
+      (row) => row.playerId === normalizedInput.playerBId,
     );
 
     if (season && season.algorithm !== normalizedConfiguration.algorithm) {
@@ -407,13 +410,7 @@ export async function registerMatchResult(
         ),
       ]);
 
-      if (
-        resultChanges(results[0]) === 0 ||
-        resultChanges(results[1]) !== 1 ||
-        resultChanges(results[2]) !== 1 ||
-        resultChanges(results[3]) !== 1 ||
-        resultChanges(results[4]) !== 1
-      ) {
+      if (!ratingBatchApplied(results, participants.length)) {
         if (attempt < retryCount) {
           continue;
         }
@@ -502,11 +499,10 @@ export async function registerTeamMatchResult(
   );
 
   for (let attempt = 0; attempt <= retryCount; attempt += 1) {
-    const [season, ratings] = await readTeamRatingState(
-      database,
-      normalizedPool,
-      [...normalizedInput.playerAIds, ...normalizedInput.playerBIds],
-    );
+    const [season, ratings] = await readRatingState(database, normalizedPool, [
+      ...normalizedInput.playerAIds,
+      ...normalizedInput.playerBIds,
+    ]);
 
     if (season && season.algorithm !== normalizedConfiguration.algorithm) {
       throw new FlareLobbyError("CONFLICT", {
@@ -607,10 +603,7 @@ export async function registerTeamMatchResult(
 
       const results = await database.batch(statements);
 
-      if (
-        resultChanges(results[0]) === 0 ||
-        results.slice(1).some((result) => resultChanges(result) !== 1)
-      ) {
+      if (!ratingBatchApplied(results, participants.length)) {
         if (attempt < retryCount) {
           continue;
         }

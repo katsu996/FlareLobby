@@ -159,6 +159,62 @@ describe("@flarelobby/client matchmaking", () => {
     vi.useRealTimers();
   });
 
+  it("購読開始前に届いた取消を connected で上書きしない", async () => {
+    FakeWebSocket.autoOpen = false;
+    const client = createFlareLobbyClient({
+      endpoint: "https://example.test",
+      getAccessToken: () => "access-token",
+      fetch: createFetch().fetch,
+      webSocket,
+    });
+    const pending = client.joinMatchmaking(pool);
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    socket.open();
+    socket.receive(
+      event(
+        {
+          ...waitingTicket(),
+          status: "cancelled",
+          cancelledAt: new Date().toISOString(),
+        } as CoreMatchmakingTicket,
+        1,
+      ),
+    );
+    expect(await pending).toMatchObject({
+      status: "cancelled",
+      connectionStatus: "disconnected",
+    });
+    expect(socket.readyState).toBe(3);
+    client.dispose();
+  });
+
+  it("終端済みの取得と待機者のいない成立ではハンドルの追跡を終了する", async () => {
+    const { fetch, state } = createFetch();
+    const client = createFlareLobbyClient({
+      endpoint: "https://example.test",
+      getAccessToken: () => "access-token",
+      fetch,
+      webSocket,
+    });
+    const ticket = await client.joinMatchmaking(pool);
+    FakeWebSocket.instances[0]?.receive(event(matchedTicket(), 1));
+    state.ticket = {
+      ...waitingTicket(),
+      status: "expired",
+      expiredAt: new Date().toISOString(),
+    } as CoreMatchmakingTicket;
+    const expired = await client.getMatchmakingTicket(pool.id, "ticket-1");
+    const disposals = [ticket, expired].map((handle) =>
+      vi.spyOn(handle as unknown as { dispose(): void }, "dispose"),
+    );
+    client.dispose();
+    for (const dispose of disposals) expect(dispose).not.toHaveBeenCalled();
+    await expect(ticket.waitForMatch()).rejects.toMatchObject({
+      code: "CANCELLED",
+    });
+  });
+
   it("作成直後の状態を公開し、進捗購読を受け取る", async () => {
     const { fetch, state } = createFetch();
     // queuedAt (00:00:00) から 5 分経過した時刻に固定し、検索幅を最終段階の 400 にします。

@@ -99,7 +99,11 @@ ID の別名は `PlayerId`、`PrincipalId`、`RoomId`、`InvitationCode`、`Part
 
 `DEFAULT_GLICKO2_INITIAL_RATING`（1500）、`DEFAULT_GLICKO2_INITIAL_RATING_DEVIATION`（350）、`DEFAULT_GLICKO2_TAU`（0.5）、`DEFAULT_GLICKO2_VOLATILITY`（0.06）が既定値として公開されます。RD 入力は 0 以上の有限数、`tau`・`volatility`・初期 RD は正の有限数でなければなりません。ELO と異なり `deltaA + deltaB` は 0 になるとは限りません（ADR-0006）。
 
+`RoomSummary` は公開ルーム一覧の共通型です。SDK は旧形式の一覧も読めるように追加項目を任意として扱います。`gameId` と `seasonId` は一覧の検索条件ではなく、SDK では非推奨です。`joinParty` は再送時に同一の `requestId` を指定できます。
+
 ### JSON 通信プロトコル
+
+`isJsonValue(value)` は保存・送信可能な JSON 値を検証します。通常のデータとしての `toJSON` キーは保持し、関数やアクセサ、循環参照は拒否します。
 
 `PROTOCOL_VERSION` は `1` です。`ClientCommandEnvelope` は
 `protocolVersion`、`kind: "command"`、`requestId`、`command`、`payload`、成功応答は

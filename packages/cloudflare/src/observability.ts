@@ -215,7 +215,7 @@ export function createObservabilitySink(
     log(input): void {
       if (
         input.result === "success" &&
-        (logSampleRate === 0 || (!input.context.sampled && logSampleRate < 1))
+        (logSampleRate === 0 || !input.context.sampled)
       ) {
         return;
       }
@@ -244,7 +244,7 @@ export function createObservabilitySink(
       if (
         analytics === undefined ||
         analyticsSampleRate === 0 ||
-        (!input.context.analyticsSampled && analyticsSampleRate < 1)
+        !input.context.analyticsSampled
       ) {
         return;
       }
@@ -256,12 +256,7 @@ export function createObservabilitySink(
       const attributes = safeAttributes(input.attributes);
       safeInvoke(() => {
         analytics.writeDataPoint({
-          indexes: [
-            "flarelobby.v1",
-            input.name,
-            input.operation ?? "",
-            input.result ?? "",
-          ],
+          indexes: ["flarelobby.v1"],
           doubles: [input.value],
           blobs: [
             JSON.stringify({
@@ -270,6 +265,9 @@ export function createObservabilitySink(
               requestId: input.context.requestId,
               ...attributes,
             }),
+            input.name,
+            input.operation ?? "",
+            input.result ?? "",
           ],
         });
       });
