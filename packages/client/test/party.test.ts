@@ -275,10 +275,13 @@ describe("@flarelobby/client party", () => {
       requestIdFactory: () => "request-join",
     });
 
-    const party = await client.joinParty({
-      partyId: "party-1",
-      token: "invite-token",
-    });
+    const party = await client.joinParty(
+      {
+        partyId: "party-1",
+        token: "invite-token",
+      },
+      { requestId: "retry-join" },
+    );
 
     expect(party.snapshot.members).toHaveLength(2);
     expect(
@@ -290,6 +293,7 @@ describe("@flarelobby/client party", () => {
         return (
           input.toString().endsWith("/v1/parties/party-1/members") &&
           init?.method === "POST" &&
+          body["requestId"] === "retry-join" &&
           body["token"] === "invite-token"
         );
       }),
@@ -412,6 +416,27 @@ describe("@flarelobby/client party", () => {
       id: "ticket-1",
       status: "cancelled",
     });
+    client.dispose();
+  });
+
+  it("購読開始前に届いた解散を connected で上書きしない", async () => {
+    FakeWebSocket.autoOpen = false;
+    const client = createFlareLobbyClient({
+      endpoint: "https://example.test",
+      getAccessToken: () => "access-token",
+      fetch: createFetch().fetch,
+      webSocket,
+    });
+    const pending = client.createParty();
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    socket.open();
+    socket.receive(partyEvent(1, "dissolved", dissolvedSnapshot()));
+    expect(await pending).toMatchObject({
+      dissolved: true,
+      connectionStatus: "disconnected",
+    });
+    expect(socket.readyState).toBe(3);
     client.dispose();
   });
 

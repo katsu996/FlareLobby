@@ -171,6 +171,29 @@ export type Room<TApp extends AnyFlareLobbyApp = FlareLobbyApp> =
 /** ルームのライフサイクル状態です。 */
 export type RoomStatus = "waiting" | "preparing" | "in_progress" | "finished";
 
+/** 公開一覧の安全な投影。参加用の秘密情報は含めません。 */
+export interface RoomSummary {
+  readonly id: string;
+  readonly kind: "custom";
+  readonly roomId: string;
+  readonly name: string;
+  readonly mode: string | null;
+  readonly region: string | null;
+  readonly visibility: "public";
+  readonly state: RoomStatus;
+  readonly joinMethod: "public" | "invitation" | "password";
+  readonly requiresPassword: boolean;
+  readonly maxPlayers: number;
+  readonly playerCount: number;
+  readonly availableSlots: number;
+  readonly maxSpectators: number;
+  readonly spectatorCount: number;
+  readonly availableSpectatorSlots: number;
+  readonly revision: number;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
 /** 待機中のルーム状態です。 */
 export interface WaitingRoomState {
   readonly status: "waiting";

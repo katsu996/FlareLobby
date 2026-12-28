@@ -1116,10 +1116,10 @@ describe("@flarelobby/client", () => {
       value: 1200,
     });
     await expect(
-      client.listCustomRooms({ gameId: "game-1", limit: 10 }),
+      client.listCustomRooms({ region: "jp", limit: 10 }),
     ).resolves.toEqual({ rooms: [], nextCursor: null });
     expect(urls[0]).toContain("/rating");
-    expect(urls[1]).toContain("gameId=game-1");
+    expect(urls[1]).toContain("region=jp");
     expect(urls[1]).toContain("limit=10");
   });
 

@@ -34,6 +34,7 @@ import type {
   RequestId,
   RoomSnapshot,
   RoomStatus,
+  RoomSummary,
   ServerEventEnvelope,
   Timestamp,
 } from "@flarelobby/core";
@@ -170,7 +171,9 @@ export interface CustomRoomJoinOptions {
 
 /** 公開ルーム一覧の検索条件です。 */
 export interface CustomRoomListQuery {
+  /** @deprecated 公開ルーム一覧は gameId で絞り込めません。 */
   readonly gameId?: string;
+  /** @deprecated 公開ルーム一覧は seasonId で絞り込めません。 */
   readonly seasonId?: string;
   readonly mode?: string;
   readonly region?: string;
@@ -187,17 +190,13 @@ export interface CustomRoomListQuery {
 /** 公開ルーム一覧で返す秘密情報を含まない要約です。 */
 export interface CustomRoomSummary<
   TApp extends AnyFlareLobbyApp = FlareLobbyApp,
-> {
+> extends Partial<RoomSummary> {
   readonly id: string;
   readonly kind: "custom";
   readonly visibility: "public";
   readonly state: RoomStatus;
-  readonly name?: string;
   readonly playerCount: number;
   readonly maxPlayers: number;
-  readonly spectatorCount?: number;
-  readonly maxSpectators?: number;
-  readonly availableSlots?: number;
   readonly settings?: ReadonlyDeep<AppRoomSettings<TApp>>;
   readonly metadata?: ReadonlyDeep<AppRoomMetadata<TApp>>;
 }
@@ -406,8 +405,6 @@ async function listCustomRooms<TApp extends AnyFlareLobbyApp>(
   query: CustomRoomListQuery,
 ): Promise<CustomRoomListPage<TApp>> {
   const url = new URL("/v1/custom-rooms", "https://flarelobby.invalid/");
-  appendQueryValue(url.searchParams, "gameId", query.gameId);
-  appendQueryValue(url.searchParams, "seasonId", query.seasonId);
   appendQueryValue(url.searchParams, "mode", query.mode);
   appendQueryValue(url.searchParams, "region", query.region);
   appendQueryValue(url.searchParams, "status", query.status);

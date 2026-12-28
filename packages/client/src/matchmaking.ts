@@ -14,6 +14,7 @@ import {
   type MatchRoomConnection,
   type MatchmakingTicketEventPayload,
 } from "./ticket-response.js";
+import { EventSession } from "./connection/event-session.js";
 import { throwIfAborted } from "./connection/timeout.js";
 import {
   EventReconnect,
@@ -36,10 +37,7 @@ import type {
   Timestamp,
 } from "@flarelobby/core";
 
-import type {
-  ClientWebSocketOptions,
-  FlareLobbyWebSocketConnection,
-} from "./client.js";
+import type { ClientWebSocketOptions } from "./client.js";
 import {
   createRoomHandle,
   type CustomRoomTransport,
@@ -254,8 +252,12 @@ export function createMatchmakingApi<
       return false;
     }
 
-    tickets.add(ticket);
-    // 端末状態へ到達したチケットは Set から取り除き、参照を保持し続けません。
+    if (!isTerminalStatus(ticket.status)) tickets.add(ticket);
+    // 成立後に遅れて waitForMatch が呼ばれた場合も、開通までは破棄対象に戻す。
+    ticket.onRoomStart = () => {
+      if (disposed) throw new FlareLobbyError("CANCELLED");
+      tickets.add(ticket);
+    };
     ticket.onTerminal = (): void => {
       tickets.delete(ticket);
     };
@@ -484,9 +486,7 @@ class MatchmakingTicketImpl<
   private readonly statusListeners =
     new Set<MatchmakingTicketConnectionStatusListener>();
   private readonly waiters = new Set<TicketWaiter<TApp>>();
-  private connection: FlareLobbyWebSocketConnection<TApp> | undefined;
-  private unsubscribeConnectionEvents: () => void = (): void => undefined;
-  private unsubscribeConnectionClose: () => void = (): void => undefined;
+  private readonly session = new EventSession();
   private connectionStatusState: MatchmakingTicketConnectionStatus =
     "disconnected";
   private lastSequence = 0;
@@ -500,6 +500,7 @@ class MatchmakingTicketImpl<
   private terminalProgressStatus: MatchmakingTicketStatus | undefined;
   /** 端末状態へ到達したことを API 層へ通知する内部フックです。 */
   onTerminal?: () => void;
+  onRoomStart?: () => void;
 
   public constructor(
     transport: MatchmakingTransport<TApp>,
@@ -510,6 +511,8 @@ class MatchmakingTicketImpl<
   ) {
     this.transport = transport;
     this.snapshotState = snapshot;
+    if (isTerminalStatus(snapshot.status))
+      this.terminalProgressStatus = snapshot.status;
     this.poolId = poolId;
     this.inlineConnection = connection;
     this.roomReconnectOptions = reconnectOptions;
@@ -759,12 +762,23 @@ class MatchmakingTicketImpl<
       this.eventConnectionOptions(signal),
     );
 
-    if (this.stopped) {
+    if (this.stopped || isTerminalStatus(this.status)) {
       connection.close(1000, "ticket closed");
-      throw new FlareLobbyError("CANCELLED");
+      if (this.stopped) throw new FlareLobbyError("CANCELLED");
+      return;
     }
 
-    this.attachConnection(connection);
+    if (
+      !this.session.attach(
+        connection,
+        () => connection.onEvent((event) => this.handleEvent(event)),
+        (error) => {
+          this.setConnectionStatus("disconnected");
+          this.reconnect.schedule(error);
+        },
+      )
+    )
+      return;
     this.reconnect.reset();
     this.setConnectionStatus("connected");
     /* v8 ignore next -- 確立と購読は同一タスクで連続するため、直後の停止は起きない防御です。 */
@@ -783,20 +797,6 @@ class MatchmakingTicketImpl<
   private createEventPath(): string {
     const after = this.lastSequence > 0 ? `?after=${this.lastSequence}` : "";
     return `${createTicketPath(this.poolId, this.id)}/events/ws${after}`;
-  }
-
-  private attachConnection(
-    connection: FlareLobbyWebSocketConnection<TApp>,
-  ): void {
-    this.unsubscribeConnectionEvents();
-    this.unsubscribeConnectionClose();
-    this.connection = connection;
-    this.unsubscribeConnectionEvents = connection.onEvent((event) => {
-      this.handleEvent(event);
-    });
-    this.unsubscribeConnectionClose = connection.onClose((error) => {
-      this.handleConnectionClosed(connection, error);
-    });
   }
 
   private handleEvent(event: ServerEventEnvelope): void {
@@ -920,11 +920,11 @@ class MatchmakingTicketImpl<
     }
 
     this.stopConnection();
-    if (status === "matched") {
+    if (status === "matched" && this.waiters.size > 0) {
       void this.resolveWaiters();
     } else {
-      this.rejectWaitersForTerminal();
-      this.onTerminal?.();
+      if (status !== "matched") this.rejectWaitersForTerminal();
+      if (!this.roomPromise) this.onTerminal?.();
     }
   }
 
@@ -942,15 +942,10 @@ class MatchmakingTicketImpl<
           waiter.resolve(room);
         }
       }
-      if (this.waiters.size === 0) {
-        this.onTerminal?.();
-      }
     } catch (error) {
-      const normalized = normalizeClientError(error);
-      this.rejectWaiters(normalized);
-      if (this.waiters.size === 0) {
-        this.onTerminal?.();
-      }
+      this.rejectWaiters(normalizeClientError(error));
+    } finally {
+      this.onTerminal?.();
     }
   }
 
@@ -965,6 +960,7 @@ class MatchmakingTicketImpl<
     }
 
     // 開通までの通信は Ticket が所有し、開通した Room は独立して存続する。
+    this.onRoomStart?.();
     this.roomAbort = new AbortController();
     const { signal } = this.roomAbort;
     this.roomPromise = this.loadMatchRoomConnection(signal)
@@ -1043,37 +1039,17 @@ class MatchmakingTicketImpl<
     }
   }
 
-  private handleConnectionClosed(
-    connection: FlareLobbyWebSocketConnection<TApp>,
-    error: FlareLobbyError,
-  ): void {
-    /* v8 ignore next -- 切断時は購読解除が先行するため、停止・差替・終端後の通知は届かない防御です。 */
-    if (
-      this.stopped ||
-      connection !== this.connection ||
-      isTerminalStatus(this.status)
-    ) {
-      return;
-    }
-
-    this.setConnectionStatus("disconnected");
-    this.reconnect.schedule(error);
-  }
-
   private requestResync(): void {
     /* v8 ignore next -- 破棄・終端時は接続購読が外れるため、不整合通知は現役接続のみの防御です。 */
     if (this.stopped || isTerminalStatus(this.status)) {
       return;
     }
 
-    this.connection?.close(1000, "ticket resync");
+    this.session.resync("ticket resync");
   }
 
   private stopConnection(): void {
-    this.unsubscribeConnectionEvents();
-    this.unsubscribeConnectionClose();
-    this.connection?.close(1000, "ticket settled");
-    this.connection = undefined;
+    this.session.stop("ticket settled");
     this.reconnect.cancel();
     this.setConnectionStatus("disconnected");
   }

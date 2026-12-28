@@ -5,12 +5,10 @@ import type {
   FlareLobbyApp,
   ProtocolResult,
   RoomStatus,
+  RoomSummary,
 } from "@flarelobby/core";
 
-import type {
-  CustomRoomIndexJoinMethod,
-  CustomRoomIndexRecord,
-} from "./custom-room-index.js";
+import type { CustomRoomIndexRecord } from "./custom-room-index.js";
 import { queryCustomRoomIndex } from "./custom-room-index.js";
 import type { FlareLobbyBindings, FlareLobbyConfiguration } from "./config.js";
 
@@ -37,30 +35,7 @@ export interface CustomRoomListQuery {
   readonly minAvailableSlots?: number;
 }
 
-/** 公開一覧へ返す安全なルーム概要です。 */
-export interface RoomSummary {
-  /** `CustomRoom` の公開ドメイン型と対応する識別子です。 */
-  readonly id: string;
-  readonly kind: "custom";
-  readonly roomId: string;
-  readonly name: string;
-  readonly mode: string | null;
-  readonly region: string | null;
-  readonly visibility: "public";
-  readonly state: RoomStatus;
-  readonly joinMethod: CustomRoomIndexJoinMethod;
-  /** パスワードそのものではなく、参加時に必要かだけを表します。 */
-  readonly requiresPassword: boolean;
-  readonly maxPlayers: number;
-  readonly playerCount: number;
-  readonly availableSlots: number;
-  readonly maxSpectators: number;
-  readonly spectatorCount: number;
-  readonly availableSpectatorSlots: number;
-  readonly revision: number;
-  readonly createdAt: number;
-  readonly updatedAt: number;
-}
+export type { RoomSummary };
 
 /** 公開ルーム一覧のページです。`nextCursor` は次ページがないとき null です。 */
 export interface CustomRoomListResult {

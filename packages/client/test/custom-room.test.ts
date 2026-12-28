@@ -169,6 +169,8 @@ describe("@flarelobby/client custom room API", () => {
       role: "spectator",
     });
     const page = await client.listCustomRooms({
+      gameId: "unsupported",
+      seasonId: "unsupported",
       mode: "casual",
       status: ["waiting"],
       available: true,
@@ -209,6 +211,35 @@ describe("@flarelobby/client custom room API", () => {
     expect(
       vi.mocked(fetchImplementation).mock.calls[2]?.[0].toString(),
     ).toContain("available=true");
+    expect(
+      vi.mocked(fetchImplementation).mock.calls[2]?.[0].toString(),
+    ).not.toMatch(/gameId|seasonId/);
+  });
+
+  it("一覧の公開項目を返し、不正な参加方式は拒否する", async () => {
+    const room = {
+      id: "room-1",
+      roomId: "room-1",
+      kind: "custom",
+      visibility: "public",
+      state: "waiting",
+      playerCount: 1,
+      maxPlayers: 4,
+      mode: null,
+      region: "jp",
+      joinMethod: "password",
+      requiresPassword: true,
+      availableSpectatorSlots: 0,
+      revision: 3,
+    };
+    const client = createClient(async () => Response.json({ rooms: [room] }));
+    const page = await client.listCustomRooms();
+    expect(page.rooms[0]?.requiresPassword).toBe(true);
+    expect(page.rooms[0]?.revision).toBe(3);
+    room.joinMethod = "unknown";
+    await expect(client.listCustomRooms()).rejects.toMatchObject({
+      code: "CONNECTION_FAILED",
+    });
   });
 
   it("スナップショットを凍結し、全操作がサーバー応答後に完了する", async () => {

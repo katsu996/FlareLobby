@@ -137,9 +137,23 @@ function isSummary(room: unknown): boolean {
       status === "finished") &&
     isCount(room["playerCount"]) &&
     isCount(room["maxPlayers"]) &&
-    ["spectatorCount", "maxSpectators", "availableSlots"].every(
-      (key) => room[key] === undefined || isCount(room[key]),
+    (room["roomId"] === undefined || room["roomId"] === room["id"]) &&
+    (room["joinMethod"] === undefined ||
+      isCustomRoomJoinMethod(room["joinMethod"])) &&
+    (room["requiresPassword"] === undefined ||
+      typeof room["requiresPassword"] === "boolean") &&
+    ["mode", "region"].every(
+      (key) => room[key] == null || typeof room[key] === "string",
     ) &&
+    [
+      "spectatorCount",
+      "maxSpectators",
+      "availableSlots",
+      "availableSpectatorSlots",
+      "revision",
+      "createdAt",
+      "updatedAt",
+    ].every((key) => room[key] === undefined || isCount(room[key])) &&
     (room["name"] === undefined || typeof room["name"] === "string") &&
     ["settings", "metadata"].every(
       (key) => room[key] === undefined || isRecord(room[key]),

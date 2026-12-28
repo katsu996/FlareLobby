@@ -513,10 +513,12 @@ function isRevision(value: unknown): value is Revision {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function isJsonValue(
-  value: unknown,
-  ancestors = new WeakSet<object>(),
-): value is JsonValue {
+/** 保存・送信の両方で利用できる JSON 値か検証します。 */
+export function isJsonValue(value: unknown): value is JsonValue {
+  return checkJsonValue(value, new WeakSet());
+}
+
+function checkJsonValue(value: unknown, ancestors: WeakSet<object>): boolean {
   if (value === null) {
     return true;
   }
@@ -547,8 +549,14 @@ function isJsonContainer(value: object, ancestors: WeakSet<object>): boolean {
 
   try {
     if (Array.isArray(value)) {
-      for (const item of value) {
-        if (!isJsonValue(item, ancestors)) {
+      if (Object.hasOwn(value, "toJSON")) return false;
+      for (let index = 0; index < value.length; index++) {
+        const item = Object.getOwnPropertyDescriptor(value, index);
+        if (
+          !item ||
+          !("value" in item) ||
+          !checkJsonValue(item.value, ancestors)
+        ) {
           return false;
         }
       }
@@ -566,7 +574,7 @@ function isJsonContainer(value: object, ancestors: WeakSet<object>): boolean {
 
     for (const [key, descriptor] of Object.entries(descriptors)) {
       if (
-        key === "toJSON" ||
+        (key === "toJSON" && !descriptor.enumerable) ||
         descriptor.get !== undefined ||
         descriptor.set !== undefined
       ) {
@@ -575,7 +583,7 @@ function isJsonContainer(value: object, ancestors: WeakSet<object>): boolean {
     }
 
     for (const descriptor of Object.values(descriptors)) {
-      if (!isJsonValue(descriptor.value, ancestors)) {
+      if (!checkJsonValue(descriptor.value, ancestors)) {
         return false;
       }
     }
