@@ -26,6 +26,7 @@ const host = await lobby.createCustomRoom({
   visibility: "unlisted",
   joinMethod: "invitation",
   maxPlayers: 4,
+  maxSpectators: 1,
   settings: { map: "forest" },
 });
 
@@ -34,7 +35,9 @@ const unsubscribe = host.subscribe((snapshot) => {
 });
 
 await host.setReady(true);
-await host.selectTeam("blue");
+if (host.snapshot.teams.some((team) => team.id === "blue")) {
+  await host.selectTeam("blue");
+}
 await host.send("chat", { text: "準備できました" });
 unsubscribe();
 ```
@@ -42,6 +45,8 @@ unsubscribe();
 `createCustomRoom()` と `joinCustomRoom()` は、HTTP の成功結果を受け取った後に
 WebSocket 接続と初期スナップショット同期まで完了した Room ハンドルを返します。
 通常利用で `connect()` を別途呼び出す必要はありません。
+
+チーム選択を使う場合は Gateway の `customRooms` に `teams: [{ id: "blue" }, { id: "red" }]` を指定してください。省略時はチームなしで、未登録 ID の選択は `CONFLICT` になります。上の例では観戦用に `customRooms.maxSpectators` も 1 以上に設定します。
 
 ## 作成方式
 
@@ -62,13 +67,18 @@ Room の初期状態と作成条件・初回応答は同じ SQLite トランザ�
 
 ## 参加・観戦
 
-```ts
-const player = await lobby.joinCustomRoom(host.id);
+文字列は招待コードです。公開ルームは `joinCustomRoom({ roomId })`、パスワード方式は `joinCustomRoom({ roomId, password })` で参加します。招待方式では、ホストが共有したコードをそれぞれ別の認証済みクライアントで使います。
 
-const spectator = await lobby.joinCustomRoom({
-  roomId: host.id,
+```ts
+const room = host.snapshot.room;
+if (room.kind !== "custom" || !room.invitationCode)
+  throw new Error("招待コードなし");
+const invitationCode = room.invitationCode;
+const player = await playerClient.joinCustomRoom(invitationCode);
+
+const spectator = await spectatorClient.joinCustomRoom({
+  invitationCode,
   role: "spectator",
-  password: "必要な場合だけ",
 });
 
 // SpectatorRoom では、退出と購読だけが利用できます。
@@ -125,13 +135,15 @@ const stopMessage = player.onMessage("chat", (message) => {
 
 ## 再接続
 
+終了済み Room の保持期間（`finishedRoomRetentionMs`）は、サーバーが終了処理を行った時刻から計算します。操作に指定した `at` はイベント時刻であり、削除期限には影響しません。
+
 一時的な WebSocket 切断は `leave()` ではありません。Room は切断猶予の間、参加者
 ID、準備状態、チーム、ホスト情報を保持します。Client SDK は指数バックオフと揺らぎ
 を使って再接続し、最後の `revision` とサーバー発行の再開トークンを送ります。
 
 ```ts
 const room = await lobby.joinCustomRoom({
-  roomId: host.id,
+  invitationCode,
   reconnect: {
     maxAttempts: 5,
     baseDelayMs: 250,

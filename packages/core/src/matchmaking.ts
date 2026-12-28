@@ -153,7 +153,9 @@ export function shouldContinueMatchmakingSearch(
     matched > 0 &&
     waiting >= 2 &&
     (matched >= policy.maxMatchesPerSearch ||
-      scanned >= policy.maxTicketsPerSearch)
+      scanned >= policy.maxTicketsPerSearch ||
+      // 各ペアを一度ずつ評価する。全組をちょうど評価できた場合は打ち切りではない。
+      (scanned * (scanned - 1)) / 2 > policy.maxCandidatesPerSearch)
   );
 }
 
@@ -269,7 +271,7 @@ export function getNextMatchmakingSearchAt(
     // 待機開始時の stage はチケット追加処理で直ちに探索するため、
     // ここでは未来の切り替え時刻だけを返します。
     if (stage.afterMs > 0 && next > nowMs) {
-      return next;
+      return normalizeSafeTimestamp(next, "nextSearchAt");
     }
   }
 
@@ -390,11 +392,15 @@ export function selectMatchCandidates(
     .slice(0, policy.maxTicketsPerSearch);
   const selected: MatchmakingCandidateEvaluation[] = [];
   const selectedTicketIds = new Set<string>();
+  const selectedPlayers = new Set<string>();
+  const members = new Map(
+    orderedTickets.map((ticket) => [ticket.id, getSearchTicketPlayers(ticket)]),
+  );
   // 古いチケット同士だけで探索予算を使い切らず、全域の近接レートから評価する。
   const ranked = orderedTickets
     .map((ticket) => ({
       ticket,
-      rating: averageMemberRating(getSearchTicketPlayers(ticket)),
+      rating: averageMemberRating(members.get(ticket.id)!),
     }))
     .sort((a, b) => a.rating - b.rating);
   const candidates: MatchmakingCandidateEvaluation[] = [];
@@ -414,6 +420,9 @@ export function selectMatchCandidates(
   for (const evaluation of candidates.sort(compareMatchCandidateQuality)) {
     const [first, second] = evaluation.candidate.ticketIds;
     if (selectedTicketIds.has(first) || selectedTicketIds.has(second)) continue;
+    const players = [...members.get(first)!, ...members.get(second)!];
+    if (players.some((player) => selectedPlayers.has(player.id))) continue;
+    for (const player of players) selectedPlayers.add(player.id);
     selected.push(evaluation);
     selectedTicketIds.add(first);
     selectedTicketIds.add(second);
@@ -634,18 +643,42 @@ export function normalizeMatchmakingPoolSizes(pool: {
   return { teamSize, maxPartySize };
 }
 
+/** Pool の識別項目を検証し、指定された人数設定だけを残します。 */
+export function normalizeMatchmakingPool(value: unknown): MatchmakingPool {
+  if (!hasPoolIdentity(value)) throw new TypeError("Pool の形式が不正です。");
+  const sizes = normalizeMatchmakingPoolSizes(value);
+  const { id, gameId, seasonId, mode, region } = value;
+  return Object.freeze({
+    id,
+    gameId,
+    seasonId,
+    mode,
+    region,
+    ...(value.maxPartySize === undefined
+      ? {}
+      : { maxPartySize: sizes.maxPartySize }),
+    ...(value.teamSize === undefined ? {} : { teamSize: sizes.teamSize }),
+  });
+}
+
+function hasPoolIdentity(value: unknown): value is MatchmakingPool {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value["id"]) &&
+    isNonEmptyString(value["gameId"]) &&
+    isNonEmptyString(value["seasonId"]) &&
+    isNonEmptyString(value["mode"]) &&
+    isNonEmptyString(value["region"])
+  );
+}
+
 function normalizeSearchTicket(
   ticket: MatchmakingSearchTicket,
 ): MatchmakingSearchTicket {
   if (
     !isRecord(ticket) ||
     !isNonEmptyString(ticket["id"]) ||
-    !isRecord(ticket["pool"]) ||
-    !isNonEmptyString(ticket["pool"]["id"]) ||
-    !isNonEmptyString(ticket["pool"]["gameId"]) ||
-    !isNonEmptyString(ticket["pool"]["seasonId"]) ||
-    !isNonEmptyString(ticket["pool"]["mode"]) ||
-    !isNonEmptyString(ticket["pool"]["region"]) ||
+    !hasPoolIdentity(ticket["pool"]) ||
     !isRecord(ticket["player"]) ||
     !isNonEmptyString(ticket["player"]["id"]) ||
     !isRecord(ticket["rating"]) ||
@@ -827,8 +860,13 @@ function normalizeTimestampMs(value: number | Timestamp, name: string): number {
   return normalizeSafeTimestamp(Date.parse(value), name);
 }
 
+/** Unix epoch 以降で Date として表現できるミリ秒整数かを検証します。 */
+export function isSafeTimestamp(value: unknown): value is number {
+  return isNonNegativeSafeInteger(value) && value <= 8_640_000_000_000_000;
+}
+
 function normalizeSafeTimestamp(value: number, name: string): number {
-  if (!isNonNegativeSafeInteger(value)) {
+  if (!isSafeTimestamp(value)) {
     throw new RangeError(`${name} は 0 以上の安全な整数で指定してください。`);
   }
   return value;

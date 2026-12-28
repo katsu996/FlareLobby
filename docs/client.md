@@ -19,7 +19,10 @@ const joinedRoom = await client.joinCustomRoom("4F9K2D");
 const rooms = await client.listCustomRooms({ available: true });
 
 await room.setReady(true);
-await room.selectTeam("blue");
+// Gateway の customRooms.teams に登録されたチームだけを選べます。
+if (room.snapshot.teams.some((team) => team.id === "blue")) {
+  await room.selectTeam("blue");
+}
 await room.send("chat.message", { text: "準備完了" });
 ```
 

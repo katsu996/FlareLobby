@@ -566,8 +566,18 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
   ): Promise<MatchmakingTicketSnapshot<TApp>> {
     this.assertActive();
     const ticket = this.activeQueueTicket;
-    if (ticket && !isTerminalStatus(ticket.status))
-      return ticket.cancel(options);
+    if (ticket && !isTerminalStatus(ticket.status)) {
+      if (!ticket.disposed) return ticket.cancel(options);
+      // 購読破棄直後は Party の待機通知がまだ届いていない場合もある。
+      const result = await requestTicketCancellation<TApp>(
+        this.transport,
+        ticket.pool.id,
+        ticket.id,
+        options,
+      );
+      if (this.activeQueueTicket === ticket) this.activeQueueTicket = undefined;
+      return result.ticket;
+    }
     const target = this.snapshot.queuedTicket;
     if (!target) throw new FlareLobbyError("CONFLICT");
     const queued = target.poolId

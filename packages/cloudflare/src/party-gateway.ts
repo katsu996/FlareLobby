@@ -5,10 +5,9 @@ import type { AnyFlareLobbyApp } from "@flarelobby/core";
 
 import type { FlareLobbyBindings, FlareLobbyConfiguration } from "./config.js";
 import {
-  authenticateGatewayRequest,
+  authenticateEventWebSocketRequest,
   createErrorResponse,
   readJsonBody,
-  readWebSocketJoinToken,
 } from "./security.js";
 import type {
   AuthenticatedGatewayRequest,
@@ -76,23 +75,8 @@ export async function upgradePartyEventsWebSocket<
   configuration: FlareLobbyConfiguration<TApp>,
   route: PartyEventsWebSocketRoute,
 ): Promise<Response> {
-  if (
-    request.method !== "GET" ||
-    request.headers.get("Upgrade")?.toLowerCase() !== "websocket"
-  ) {
-    return createErrorResponse(new FlareLobbyError("INVALID_MESSAGE"));
-  }
-
-  const token = readWebSocketJoinToken(request);
-  if (!token.ok) {
-    return createErrorResponse(token.error);
-  }
-
-  const headers = new Headers(request.headers);
-  headers.set("Authorization", `Bearer ${token.value}`);
-  const authenticationRequest = new Request(request, { headers });
-  const authenticatedRequest = await authenticateGatewayRequest(
-    authenticationRequest,
+  const authenticatedRequest = await authenticateEventWebSocketRequest(
+    request,
     configuration.authenticate,
     env.FLARE_LOBBY_TOKEN_SECRET,
   );
@@ -105,11 +89,7 @@ export async function upgradePartyEventsWebSocket<
     route.partyId,
   ) as unknown as PartyGatewayStub;
   try {
-    headers.set(
-      "Authorization",
-      `Bearer ${authenticatedRequest.value.gatewayPrincipal.token}`,
-    );
-    return await partyStub.fetch(new Request(request, { headers }));
+    return await partyStub.fetch(authenticatedRequest.value.forward);
   } catch (error) {
     /* istanbul ignore next -- DO 通信基盤の障害時のみ到達するため、通常テストでは起きない防御です。 */
     return createErrorResponse(normalizeGatewayError(error));

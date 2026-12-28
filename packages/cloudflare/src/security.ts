@@ -1,4 +1,8 @@
-import { FlareLobbyError, decodeClientCommand } from "@flarelobby/core";
+import {
+  FlareLobbyError,
+  decodeClientCommand,
+  isSafeTimestamp,
+} from "@flarelobby/core";
 import { isRecord, isNonEmptyString } from "./json.js";
 import type {
   ClientCommandEnvelope,
@@ -576,6 +580,34 @@ export async function verifyResumeToken(
   return verifyRoomToken(tokenSecret, token, "resume", options);
 }
 
+/** Party とチケットのイベント購読だけが使う、アクセストークンによる認証。 */
+export async function authenticateEventWebSocketRequest(
+  request: Request,
+  authenticate: FlareLobbyAuthenticationHook,
+  tokenSecret: string,
+): Promise<ProtocolResult<AuthenticatedGatewayRequest & { forward: Request }>> {
+  if (
+    request.method !== "GET" ||
+    request.headers.get("Upgrade")?.toLowerCase() !== "websocket"
+  )
+    return protocolFailure("INVALID_MESSAGE");
+  const token = readWebSocketJoinToken(request);
+  if (!token.ok) return token;
+  const headers = new Headers(request.headers);
+  headers.set("Authorization", `Bearer ${token.value}`);
+  const auth = await authenticateGatewayRequest(
+    new Request(request, { headers }),
+    authenticate,
+    tokenSecret,
+  );
+  if (!auth.ok) return auth;
+  headers.set("Authorization", `Bearer ${auth.value.gatewayPrincipal.token}`);
+  return protocolSuccess({
+    ...auth.value,
+    forward: new Request(request, { headers }),
+  });
+}
+
 /** Gateway だけが発行する、Durable Object 向けの短命な主体証明を作ります。 */
 export async function createGatewayPrincipalEnvelope(
   tokenSecret: string,
@@ -587,6 +619,7 @@ export async function createGatewayPrincipalEnvelope(
   if (
     principal === null ||
     !isSafeTimestamp(now) ||
+    !isSafeTimestamp(now + GATEWAY_PRINCIPAL_TTL_MS) ||
     !isUsableSecret(tokenSecret)
   ) {
     return protocolFailure("UNAUTHENTICATED");
@@ -1095,10 +1128,6 @@ function protocolFailure<TValue>(
 
 function isPositiveSafeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
-}
-
-function isSafeTimestamp(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 function isUsableSecret(value: unknown): value is string {

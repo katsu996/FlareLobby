@@ -1,6 +1,7 @@
 import {
   FlareLobbyError,
-  normalizeMatchmakingPoolSizes,
+  normalizeMatchmakingPool,
+  isSafeTimestamp,
   normalizeMatchmakingSearchPolicy,
 } from "@flarelobby/core";
 import type {
@@ -144,36 +145,15 @@ export function normalizePoolInput(
   };
 }
 
-function normalizePool(value: unknown): MatchmakingPool {
-  if (
-    !isRecord(value) ||
-    !isNonEmptyString(value["id"]) ||
-    !isNonEmptyString(value["gameId"]) ||
-    !isNonEmptyString(value["seasonId"]) ||
-    !isNonEmptyString(value["mode"]) ||
-    !isNonEmptyString(value["region"])
-  ) {
-    throw new FlareLobbyError("INVALID_PAYLOAD");
-  }
-
-  let sizes;
+export function normalizePool(
+  value: unknown,
+  code: FlareLobbyErrorCode = "INVALID_PAYLOAD",
+): MatchmakingPool {
   try {
-    sizes = normalizeMatchmakingPoolSizes(value);
+    return normalizeMatchmakingPool(value);
   } catch {
-    throw new FlareLobbyError("INVALID_PAYLOAD");
+    throw new FlareLobbyError(code);
   }
-
-  return Object.freeze({
-    id: value["id"],
-    gameId: value["gameId"],
-    seasonId: value["seasonId"],
-    mode: value["mode"],
-    region: value["region"],
-    ...(value["maxPartySize"] === undefined
-      ? {}
-      : { maxPartySize: sizes.maxPartySize }),
-    ...(value["teamSize"] === undefined ? {} : { teamSize: sizes.teamSize }),
-  });
 }
 
 export function samePool(
@@ -1055,10 +1035,10 @@ export function parseAfterSequence(value: unknown): number {
 
   if (typeof value === "string" && /^\d+$/u.test(value)) {
     const parsed = Number(value);
-    return isSafeTimestamp(parsed) ? parsed : invalidSequence();
+    return Number.isSafeInteger(parsed) ? parsed : invalidSequence();
   }
 
-  if (isSafeTimestamp(value)) {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
     return value;
   }
 
@@ -1086,10 +1066,6 @@ function isMatchmakingTicketStatus(
     value === "cancelled" ||
     value === "expired"
   );
-}
-
-function isSafeTimestamp(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 function isTimestamp(value: unknown): value is Timestamp {

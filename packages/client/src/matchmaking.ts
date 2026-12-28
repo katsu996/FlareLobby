@@ -162,6 +162,9 @@ export interface MatchmakingTicket<
   readonly searchRange: number;
   readonly connectionStatus: MatchmakingTicketConnectionStatus;
   readonly result: MatchmakingResult<TApp> | undefined;
+  /** 待機をキャンセルせず、このハンドルの購読と通信を解放します。 */
+  dispose(): void;
+  readonly disposed: boolean;
   on(
     eventName: "progress",
     listener: MatchmakingProgressListener<TApp>,
@@ -527,6 +530,10 @@ class MatchmakingTicketImpl<
     });
     this.queuedAtMs = getQueuedAtMs(snapshot);
     this.searchWidthState = getCurrentSearchWidth(snapshot, this.queuedAtMs);
+  }
+
+  public get disposed(): boolean {
+    return this.stopped;
   }
 
   public get id(): string {

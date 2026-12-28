@@ -11,6 +11,8 @@ type ExampleApp = FlareLobbyApp<
 const lobby = defineFlareLobby<ExampleApp>({
   customRooms: {
     maxPlayers: 4,
+    maxSpectators: 1,
+    teams: [{ id: "blue" }, { id: "red" }],
     defaultSettings: { map: "forest" },
   },
   matchmakingPools: [],

@@ -37,6 +37,7 @@ const integrationPool = {
 const integrationLobby = defineFlareLobby({
   customRooms: {
     maxPlayers: 2,
+    teams: [{ id: "blue" }, { id: "red" }],
     maxSpectators: 1,
     defaultSettings: { map: "forest", mode: "integration" },
     disconnectGracePeriodMs: 5_000,
@@ -455,6 +456,37 @@ describe("Workers Client SDK 横断統合", () => {
     );
     expect((await guest.joinCustomRoom(join)).id).toBe(room.id);
     expect((await room.leave()).participants).toHaveLength(1);
+  });
+  it("招待コードで参加し Gateway に設定したチームを選べる", async () => {
+    const host = await createClient().client.createCustomRoom({
+      joinMethod: "invitation",
+    });
+    const room = host.snapshot.room;
+    if (room.kind !== "custom" || !room.invitationCode)
+      throw new Error("招待コードなし");
+    const guest = await createClient().client.joinCustomRoom(
+      room.invitationCode,
+    );
+    expect(guest.id).toBe(host.id);
+    const snapshot = await guest.selectTeam("blue");
+    expect(snapshot.participants).toContainEqual(
+      expect.objectContaining({ id: guest.participantId, teamId: "blue" }),
+    );
+  });
+  it("待機チケットの購読破棄後も元のパーティーから取消できる", async () => {
+    const party = await createClient().client.createParty();
+    const ticket = await party.joinRankedQueue(integrationPool);
+    ticket.dispose();
+    expect(await party.cancelQueue()).toMatchObject({
+      id: ticket.id,
+      status: "cancelled",
+    });
+  });
+  it("日時範囲外の招待期限は入力エラーになる", async () => {
+    const party = await createClient().client.createParty();
+    await expect(
+      party.invite(crypto.randomUUID(), { ttlMs: Number.MAX_SAFE_INTEGER }),
+    ).rejects.toMatchObject({ code: "INVALID_PAYLOAD" });
   });
   it("再取得したパーティーで待機を取消し、破棄後の解散を送信しない", async () => {
     const { client } = createClient();

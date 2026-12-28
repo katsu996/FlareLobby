@@ -125,6 +125,21 @@ describe("defineFlareLobby", () => {
     );
   });
 
+  it("チーム ID が重複した設定を拒否する", () => {
+    const config = createValidConfiguration();
+    expectConfigurationError(
+      () =>
+        defineFlareLobby({
+          ...config,
+          customRooms: {
+            ...config.customRooms,
+            teams: [{ id: "blue" }, { id: "blue" }],
+          },
+        }),
+      "INVALID_CUSTOM_ROOM_CONFIGURATION",
+    );
+  });
+
   it("ルーム作成頻度の上限が不正な設定を拒否する", () => {
     const configuration = createValidConfiguration();
     configuration.inputLimits.maxRoomCreationsPerMinute = 0;

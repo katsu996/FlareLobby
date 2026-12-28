@@ -351,6 +351,18 @@ describe("@flarelobby/testing の決定論的テスト補助", () => {
     expect(expired.statistics.expiredTicketCount).toBe(1);
   });
 
+  it("開始前の期限切れを、後から発生したキャンセルで上書きしない", () => {
+    const result = simulateMatchmaking({
+      seed: 1,
+      players: [player("old", 1500)],
+      startAt: NOW + 10_000,
+      durationMs: 0,
+      ticketTtlMs: 1000,
+      cancellation: { probability: 1, afterMs: 5000 },
+    });
+    expect(result.tickets[0]?.status).toBe("expired");
+  });
+
   it("partySize でパーティー単位のチケットを作り、平均レートで成立させる", () => {
     const partyPool: MatchmakingPool = {
       ...pool,

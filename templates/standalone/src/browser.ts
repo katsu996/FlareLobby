@@ -99,7 +99,11 @@ async function createRoom(): Promise<void> {
       settings: { map: "forest" },
     });
     activeRoom = room;
-    log(`ルーム作成: ${room.snapshot.room.id}`);
+    const created = room.snapshot.room;
+    log(`ルーム作成: ${created.id}`);
+    if (created.kind === "custom" && created.invitationCode) {
+      log(`招待コード: ${created.invitationCode}`);
+    }
   } catch (error) {
     log(`ルーム作成に失敗: ${toMessage(error)}`);
   }

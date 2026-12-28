@@ -1,4 +1,5 @@
-import { FlareLobbyError } from "@flarelobby/core";
+import { FlareLobbyError, isSafeTimestamp } from "@flarelobby/core";
+import { normalizePool } from "../match-pool/MatchInput.js";
 import { encodeBase64Url, decodeBase64Url } from "../base64url.js";
 import { isJsonObject, isJsonValue, isNonEmptyString } from "../json.js";
 export { isNonEmptyString };
@@ -181,7 +182,8 @@ export async function normalizeInitialization(
     throw new FlareLobbyError("INVALID_PAYLOAD");
   }
 
-  const poolJson = serializeJsonObject(normalizeMatchmakingPool(room.pool));
+  if (!isJsonObject(room.pool)) throw new FlareLobbyError("INVALID_PAYLOAD");
+  const poolJson = serializeJsonObject(normalizePool(room.pool));
 
   return {
     roomId: room.id,
@@ -853,7 +855,7 @@ function normalizeParticipants(
   });
 }
 
-function normalizeTeams(
+export function normalizeTeams(
   values: readonly Team[] | undefined,
 ): readonly string[] {
   if (values === undefined) {
@@ -943,7 +945,9 @@ export function parseCustomRoomIndexRecord(
     !isNonNegativeSafeInteger(value["maxSpectators"]) ||
     !isNonNegativeSafeInteger(value["spectatorCount"]) ||
     !isNonNegativeSafeInteger(value["availableSpectatorSlots"]) ||
-    !isSafeTimestamp(value["revision"]) ||
+    typeof value["revision"] !== "number" ||
+    !Number.isSafeInteger(value["revision"]) ||
+    value["revision"] < 0 ||
     !isSafeTimestamp(value["createdAt"]) ||
     !isSafeTimestamp(value["updatedAt"])
   ) {
@@ -975,68 +979,7 @@ function isRoomJoinMethod(value: unknown): value is RoomJoinMethod {
 }
 
 export function parseMatchmakingPool(value: JsonObject): MatchmakingPool {
-  const fields = ["id", "gameId", "seasonId", "mode", "region"] as const;
-
-  if (!fields.every((field) => isNonEmptyString(value[field]))) {
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-
-  return withOptionalPartyFields(
-    {
-      id: value["id"] as string,
-      gameId: value["gameId"] as string,
-      seasonId: value["seasonId"] as string,
-      mode: value["mode"] as string,
-      region: value["region"] as string,
-    },
-    value,
-  );
-}
-
-/**
- * Pool のパーティー拡張項目 (ADR-0005) を、保存値が持つ場合だけ復元します。
- */
-function withOptionalPartyFields(
-  pool: MatchmakingPool,
-  value: Readonly<Record<string, unknown>>,
-): MatchmakingPool {
-  const maxPartySize = readPositiveSafeInteger(value["maxPartySize"]);
-  const teamSize = readPositiveSafeInteger(value["teamSize"]);
-  return {
-    ...pool,
-    ...(maxPartySize === undefined ? {} : { maxPartySize }),
-    ...(teamSize === undefined ? {} : { teamSize }),
-  };
-}
-
-function readPositiveSafeInteger(value: unknown): number | undefined {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
-    return undefined;
-  }
-  return value;
-}
-
-function normalizeMatchmakingPool(value: unknown): MatchmakingPool {
-  if (!isJsonObject(value)) {
-    throw new FlareLobbyError("INVALID_PAYLOAD");
-  }
-
-  const fields = ["id", "gameId", "seasonId", "mode", "region"] as const;
-
-  if (!fields.every((field) => isNonEmptyString(value[field]))) {
-    throw new FlareLobbyError("INVALID_PAYLOAD");
-  }
-
-  return withOptionalPartyFields(
-    {
-      id: value["id"] as string,
-      gameId: value["gameId"] as string,
-      seasonId: value["seasonId"] as string,
-      mode: value["mode"] as string,
-      region: value["region"] as string,
-    },
-    value,
-  );
+  return normalizePool(value, "CONNECTION_FAILED");
 }
 
 export function parseJsonValue(value: string): JsonValue {
@@ -1067,10 +1010,6 @@ export function deepFreeze<TValue>(value: TValue): TValue {
 
 export function isRecord(value: unknown): value is Record<string, any> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isSafeTimestamp(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 export function isPositiveSafeInteger(value: unknown): value is number {

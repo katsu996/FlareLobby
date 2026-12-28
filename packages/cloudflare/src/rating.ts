@@ -38,6 +38,7 @@ import {
   isSafeInteger,
 } from "./rating-storage.js";
 import { isRecord, isNonEmptyString } from "./json.js";
+import { normalizePool } from "./match-pool/MatchInput.js";
 
 /** Pool/Season で利用するレーティング方式です。省略時は `elo` です。 */
 export type RatingAlgorithm = "elo" | "glicko-2";
@@ -255,18 +256,19 @@ export async function registerMatchResult(
   }
 
   await ensureRatingSchema(database);
-  const existing = await findExistingMatch(
-    database,
-    normalizedInput.matchId,
-    normalizedInput.resultId,
-  );
-  if (existing)
-    return resolveExistingMatch(
-      existing,
-      normalizedPool,
-      normalizedInput,
+  const readExisting = async () => {
+    const row = await findExistingMatch(
       database,
+      normalizedInput.matchId,
+      normalizedInput.resultId,
     );
+    return (
+      row &&
+      resolveExistingMatch(row, normalizedPool, normalizedInput, database)
+    );
+  };
+  const existing = await readExisting();
+  if (existing) return existing;
   await ensureRatingRows(
     database,
     normalizedPool,
@@ -274,50 +276,55 @@ export async function registerMatchResult(
     normalizedConfiguration,
   );
 
-  for (let attempt = 0; attempt <= retryCount; attempt += 1) {
-    const ratings = await readRatingState(
-      database,
-      normalizedPool,
-      [normalizedInput.playerAId, normalizedInput.playerBId],
-      normalizedConfiguration.algorithm,
-    );
-    const ratingA = ratings.find(
-      (row) => row.playerId === normalizedInput.playerAId,
-    );
-    const ratingB = ratings.find(
-      (row) => row.playerId === normalizedInput.playerBId,
-    );
+  return registerRatingBatch(
+    database,
+    retryCount,
+    2,
+    readExisting,
+    () => readMatchRecord(database, normalizedInput.matchId),
+    async () => {
+      const ratings = await readRatingState(
+        database,
+        normalizedPool,
+        [normalizedInput.playerAId, normalizedInput.playerBId],
+        normalizedConfiguration.algorithm,
+      );
+      const ratingA = ratings.find(
+        (row) => row.playerId === normalizedInput.playerAId,
+      );
+      const ratingB = ratings.find(
+        (row) => row.playerId === normalizedInput.playerBId,
+      );
 
-    if (!ratingA || !ratingB) throw new FlareLobbyError("CONNECTION_FAILED");
-    const calculation = calculateDuel(
-      normalizedConfiguration,
-      ratingA,
-      ratingB,
-      normalizedInput.result,
-    );
-    const participants = (["A", "B"] as const).map((slot) => {
-      const row = slot === "A" ? ratingA : ratingB;
-      return {
-        slot,
-        playerId: row.playerId,
-        ratingBefore: row.value,
-        versionBefore: row.version,
-        score: calculation[`score${slot}`],
-        delta: calculation[`delta${slot}`],
-        updatedDeviation:
-          "updatedDeviationA" in calculation
-            ? calculation[`updatedDeviation${slot}`]
-            : null,
-        updatedVolatility:
-          "updatedVolatilityA" in calculation
-            ? calculation[`updatedVolatility${slot}`]
-            : null,
-      };
-    });
-    const now = Date.now();
+      if (!ratingA || !ratingB) throw new FlareLobbyError("CONNECTION_FAILED");
+      const calculation = calculateDuel(
+        normalizedConfiguration,
+        ratingA,
+        ratingB,
+        normalizedInput.result,
+      );
+      const participants = (["A", "B"] as const).map((slot) => {
+        const row = slot === "A" ? ratingA : ratingB;
+        return {
+          slot,
+          playerId: row.playerId,
+          ratingBefore: row.value,
+          versionBefore: row.version,
+          score: calculation[`score${slot}`],
+          delta: calculation[`delta${slot}`],
+          updatedDeviation:
+            "updatedDeviationA" in calculation
+              ? calculation[`updatedDeviation${slot}`]
+              : null,
+          updatedVolatility:
+            "updatedVolatilityA" in calculation
+              ? calculation[`updatedVolatility${slot}`]
+              : null,
+        };
+      });
+      const now = Date.now();
 
-    try {
-      const results = await database.batch([
+      return [
         database
           .prepare(
             `INSERT INTO flarelobby_rating_matches (
@@ -406,41 +413,9 @@ export async function registerMatchResult(
               normalizedInput.matchId,
             ),
         ),
-      ]);
-
-      if (
-        !ratingBatchApplied(results, participants.length, attempt, retryCount)
-      )
-        continue;
-
-      const stored = await readMatchRecord(database, normalizedInput.matchId);
-      if (stored === null) {
-        throw new FlareLobbyError("CONNECTION_FAILED");
-      }
-
-      return Object.freeze({ match: stored, applied: true });
-    } catch (error) {
-      const raced = await findExistingMatch(
-        database,
-        normalizedInput.matchId,
-        normalizedInput.resultId,
-      );
-      if (raced !== null) {
-        return resolveExistingMatch(
-          raced,
-          normalizedPool,
-          normalizedInput,
-          database,
-        );
-      }
-
-      throw normalizeRatingError(error);
-    }
-  }
-
-  throw new FlareLobbyError("CONFLICT", {
-    message: "レーティングの版競合を解決できませんでした。",
-  });
+      ];
+    },
+  );
 }
 
 /** `registerMatchResult()` の説明的な別名です。 */
@@ -472,40 +447,50 @@ export async function registerTeamMatchResult(
   const retryCount = normalizeRetryCount(maxRetries);
 
   await ensureRatingSchema(database);
-  const existing = await findExistingTeamMatch(
-    database,
-    normalizedInput.matchId,
-    normalizedInput.resultId,
-  );
-  if (existing)
-    return resolveExistingTeamMatch(
-      existing,
-      normalizedPool,
-      normalizedInput,
+  const readExisting = async () => {
+    const row = await findExistingTeamMatch(
       database,
+      normalizedInput.matchId,
+      normalizedInput.resultId,
     );
+    return (
+      row &&
+      resolveExistingTeamMatch(row, normalizedPool, normalizedInput, database)
+    );
+  };
+  const existing = await readExisting();
+  if (existing) return existing;
+  const players = [
+    ...normalizedInput.playerAIds,
+    ...normalizedInput.playerBIds,
+  ];
   await ensureRatingRows(
     database,
     normalizedPool,
-    [...normalizedInput.playerAIds, ...normalizedInput.playerBIds],
+    players,
     normalizedConfiguration,
   );
 
-  for (let attempt = 0; attempt <= retryCount; attempt += 1) {
-    const ratings = await readRatingState(
-      database,
-      normalizedPool,
-      [...normalizedInput.playerAIds, ...normalizedInput.playerBIds],
-      normalizedConfiguration.algorithm,
-    );
-    const participants = calculateTeamParticipants(
-      normalizedConfiguration,
-      ratings,
-      normalizedInput,
-    );
-    const now = Date.now();
+  return registerRatingBatch(
+    database,
+    retryCount,
+    players.length,
+    readExisting,
+    () => readTeamMatchRecord(database, normalizedInput.matchId),
+    async () => {
+      const ratings = await readRatingState(
+        database,
+        normalizedPool,
+        players,
+        normalizedConfiguration.algorithm,
+      );
+      const participants = calculateTeamParticipants(
+        normalizedConfiguration,
+        ratings,
+        normalizedInput,
+      );
+      const now = Date.now();
 
-    try {
       const statements: D1PreparedStatement[] = [
         database
           .prepare(
@@ -588,44 +573,37 @@ export async function registerTeamMatchResult(
         );
       }
 
-      const results = await database.batch(statements);
+      return statements;
+    },
+  );
+}
 
-      if (
-        !ratingBatchApplied(results, participants.length, attempt, retryCount)
-      )
+async function registerRatingBatch<T>(
+  database: D1Database,
+  retryCount: number,
+  playerCount: number,
+  readExisting: () => Promise<{
+    readonly match: T;
+    readonly applied: boolean;
+  } | null>,
+  readStored: () => Promise<T | null>,
+  prepare: () => Promise<D1PreparedStatement[]>,
+) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      // 版競合時は最新のレートを読み直して全員分を再計算する。
+      const results = await database.batch(await prepare());
+      if (!ratingBatchApplied(results, playerCount, attempt, retryCount))
         continue;
-
-      const stored = await readTeamMatchRecord(
-        database,
-        normalizedInput.matchId,
-      );
-      if (stored === null) {
-        throw new FlareLobbyError("CONNECTION_FAILED");
-      }
-
-      return Object.freeze({ match: stored, applied: true });
+      const match = await readStored();
+      if (match === null) throw new FlareLobbyError("CONNECTION_FAILED");
+      return Object.freeze({ match, applied: true });
     } catch (error) {
-      const raced = await findExistingTeamMatch(
-        database,
-        normalizedInput.matchId,
-        normalizedInput.resultId,
-      );
-      if (raced !== null) {
-        return resolveExistingTeamMatch(
-          raced,
-          normalizedPool,
-          normalizedInput,
-          database,
-        );
-      }
-
+      const raced = await readExisting();
+      if (raced) return raced;
       throw normalizeRatingError(error);
     }
   }
-
-  throw new FlareLobbyError("CONFLICT", {
-    message: "レーティングの版競合を解決できませんでした。",
-  });
 }
 
 /** `registerTeamMatchResult()` の説明的な別名です。 */
@@ -913,25 +891,6 @@ function normalizeMatchResultInput(
     playerAId,
     playerBId,
     result: input.result,
-  });
-}
-
-function normalizePool(pool: MatchmakingPool): MatchmakingPool {
-  if (!isRecord(pool)) {
-    throw new FlareLobbyError("INVALID_PAYLOAD");
-  }
-
-  const fields = ["id", "gameId", "seasonId", "mode", "region"] as const;
-  if (!fields.every((field) => isNonEmptyString(pool[field]))) {
-    throw new FlareLobbyError("INVALID_PAYLOAD");
-  }
-
-  return Object.freeze({
-    id: pool.id,
-    gameId: pool.gameId,
-    seasonId: pool.seasonId,
-    mode: pool.mode,
-    region: pool.region,
   });
 }
 

@@ -5,6 +5,7 @@ import type {
   MatchmakingPool,
   MatchmakingSearchPolicy,
   RoomSnapshot,
+  Team,
 } from "@flarelobby/core";
 import {
   FlareLobbyError,
@@ -20,6 +21,7 @@ import type {
   RoomDurableObject,
 } from "./durable-objects.js";
 import { isNonEmptyString } from "./json.js";
+import { normalizeTeams } from "./room/RoomInput.js";
 import { ROOM_HOST_ALLOWED_HEADER } from "./room/RoomConstants.js";
 import { resolveRatingConfiguration } from "./rating.js";
 import type { RatingConfiguration } from "./rating.js";
@@ -122,6 +124,8 @@ export interface CustomRoomConfiguration<
   /** 省略時は作成要求の既定値を 0（観戦不可）として扱います。 */
   readonly maxSpectators?: number;
   readonly defaultSettings: AppRoomSettings<TApp>;
+  /** カスタムルームで選択できるチーム。省略時はチームなし。 */
+  readonly teams?: readonly Team[];
   /** 終了済み Room を削除するまでの保持期間（ミリ秒）です。 */
   readonly finishedRoomRetentionMs?: number;
   /** カスタムルームの参加用トークンの有効期間（ミリ秒）です。既定は 10 分です。 */
@@ -723,6 +727,17 @@ function normalizeConfiguration<TApp extends AnyFlareLobbyApp>(
     throw new FlareLobbyConfigurationError("INVALID_AUTHENTICATION_HOOK");
   }
 
+  let teams;
+  try {
+    teams = normalizeTeams(configuration.customRooms.teams).map((id) =>
+      Object.freeze({ id }),
+    );
+  } catch {
+    throw new FlareLobbyConfigurationError(
+      "INVALID_CUSTOM_ROOM_CONFIGURATION",
+      "customRooms.teams には一意な空でないチーム ID を指定してください。",
+    );
+  }
   const normalizedConfiguration: FlareLobbyConfiguration<TApp> = {
     customRooms: Object.freeze({
       maxPlayers: configuration.customRooms.maxPlayers,
@@ -730,6 +745,9 @@ function normalizeConfiguration<TApp extends AnyFlareLobbyApp>(
         ? {}
         : { maxSpectators: configuration.customRooms.maxSpectators }),
       defaultSettings: configuration.customRooms.defaultSettings,
+      ...(configuration.customRooms.teams === undefined
+        ? {}
+        : { teams: Object.freeze(teams) }),
       finishedRoomRetentionMs:
         configuration.customRooms.finishedRoomRetentionMs ??
         DEFAULT_FINISHED_ROOM_RETENTION_MS,

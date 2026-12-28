@@ -17,7 +17,7 @@ import {
 export { DEFAULT_PARTY_MAX_SIZE } from "./party/PartyInput.js";
 import { DurableObject } from "cloudflare:workers";
 
-import { FlareLobbyError } from "@flarelobby/core";
+import { FlareLobbyError, isSafeTimestamp } from "@flarelobby/core";
 import type {
   PlayerId,
   Principal,
@@ -279,6 +279,8 @@ export class PartyDurableObject extends DurableObject<Env> {
 
     const now = Date.now();
     const expiresAtMs = now + (normalized.ttlMs ?? DEFAULT_PARTY_INVITE_TTL_MS);
+    if (!isSafeTimestamp(expiresAtMs))
+      throw new FlareLobbyError("INVALID_PAYLOAD");
     const invite: PartyInvite = Object.freeze({
       playerId: normalized.invitedPlayerId,
       token: crypto.randomUUID(),

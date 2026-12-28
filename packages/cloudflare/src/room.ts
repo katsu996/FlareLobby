@@ -37,7 +37,11 @@ import {
 } from "./custom-room-index.js";
 import { DEFAULT_DISCONNECT_GRACE_PERIOD_MS } from "./room-constants.js";
 import type { IRoomDurableObject } from "./room/IRoom.js";
-import { executeTransition, writeRoomState } from "./room/RoomStateMachine.js";
+import {
+  executeTransition,
+  roomRetentionDueAt,
+  writeRoomState,
+} from "./room/RoomStateMachine.js";
 import type {
   RoomWebSocketAttachment,
   RoomCreationRequest,
@@ -711,11 +715,7 @@ export class RoomDurableObject
       throw new FlareLobbyError("FORBIDDEN");
     }
 
-    if (!this.applyDeparture(room, participant)) {
-      throw new FlareLobbyError("INVALID_PAYLOAD", {
-        message: "終了時刻と保持期間から安全な期限を計算できません。",
-      });
-    }
+    this.applyDeparture(room, participant);
     const snapshot = this.persistence.readRequiredSnapshot();
 
     const result: RoomParticipantLeaveResult = {
@@ -862,8 +862,6 @@ export class RoomDurableObject
           this.broadcastRoomSnapshot(snapshot),
         enqueueCustomRoomIndexSync: () =>
           this.indexSync.enqueueCustomRoomIndexSync(),
-        getFinishedRoomRetentionMs: () =>
-          this.persistence.readRoomRow()?.finishedRoomRetentionMs ?? 0,
       },
       target,
       occurredAt,
@@ -1161,13 +1159,19 @@ export class RoomDurableObject
       return "deferred";
     }
 
-    if (!this.applyDeparture(room, participant)) return "noop";
+    try {
+      this.applyDeparture(room, participant);
+    } catch (error) {
+      if (error instanceof FlareLobbyError && error.code === "INVALID_PAYLOAD")
+        return "noop";
+      throw error;
+    }
     this.broadcastRoomSnapshot(this.persistence.readRequiredSnapshot());
     return "removed";
   }
 
   /** 退出・切断回収とも、削除する前に移譲先と保持期限を確定する。 */
-  private applyDeparture(room: RoomRow, participant: ParticipantRow): boolean {
+  private applyDeparture(room: RoomRow, participant: ParticipantRow): void {
     const hostIsLeaving = room.hostParticipantId === participant.participantId;
     const successor = hostIsLeaving
       ? this.persistence.readOldestPlayerParticipant(participant.participantId)
@@ -1178,11 +1182,8 @@ export class RoomDurableObject
       (room.kind === "match" &&
         participant.kind === "player" &&
         this.persistence.readPlayerCounts().total === 1)
-        ? Date.parse(finishedAt) + room.finishedRoomRetentionMs
+        ? roomRetentionDueAt(room)
         : undefined;
-
-    if (retentionDueAt !== undefined && !Number.isSafeInteger(retentionDueAt))
-      return false;
     this.persistence.removeParticipant(participant.participantId);
     if (successor !== undefined) this.persistence.setHost(successor);
     if (retentionDueAt !== undefined) {
@@ -1197,7 +1198,6 @@ export class RoomDurableObject
     } else {
       this.persistence.incrementRevision(room.revision);
     }
-    return true;
   }
 
   private async dispatchGameMessage(

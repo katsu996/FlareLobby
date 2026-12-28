@@ -154,12 +154,6 @@ export class TicketPersistence {
     candidate: MatchCandidate,
     createdAtMs: number,
   ): MatchIntentRow {
-    const existing = this.readMatchIntentByCandidateId(candidate.id);
-
-    if (existing !== undefined) {
-      return existing;
-    }
-
     const pool = this.requirePool();
     const first = this.readTicketRow(candidate.ticketIds[0]);
     const second = this.readTicketRow(candidate.ticketIds[1]);

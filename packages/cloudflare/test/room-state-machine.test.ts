@@ -49,7 +49,6 @@ function context(
     readSnapshot: () => ({ revision: 2 }) as unknown as RoomSnapshot,
     broadcastRoomSnapshot: vi.fn(),
     enqueueCustomRoomIndexSync: vi.fn(async () => undefined),
-    getFinishedRoomRetentionMs: () => 0,
     ...overrides,
   };
 }
@@ -91,10 +90,26 @@ describe("RoomStateMachine モジュール", () => {
     ).rejects.toMatchObject({ code: "CONNECTION_FAILED" });
   });
 
+  it("準備中の終了でも過去の指定時刻で保持期間を短縮できない", async () => {
+    const now = Date.now();
+    const result = await executeTransition(
+      context({
+        readRoomRow: () =>
+          roomRow({ state: "preparing", finishedRoomRetentionMs: 1000 }),
+      }),
+      "finished",
+      "2020-01-01T00:00:00.000Z",
+    );
+    expect(result.retentionDueAt).toBeGreaterThanOrEqual(now + 1000);
+  });
+
   it("保持期限のオーバーフローで終了遷移を拒否する", async () => {
     await expect(
       executeTransition(
-        context({ getFinishedRoomRetentionMs: () => Number.MAX_SAFE_INTEGER }),
+        context({
+          readRoomRow: () =>
+            roomRow({ finishedRoomRetentionMs: Number.MAX_SAFE_INTEGER }),
+        }),
         { status: "finished", at: "2026-08-11T00:00:00.000Z" },
       ),
     ).rejects.toMatchObject({ code: "INVALID_PAYLOAD" });
