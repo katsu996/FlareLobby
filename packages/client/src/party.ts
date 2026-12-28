@@ -28,7 +28,10 @@ import type {
   RequestId,
   Timestamp,
 } from "@flarelobby/core";
-import { isTerminalStatus, requestTicketCancellation } from "./matchmaking.js";
+import {
+  isTerminalStatus,
+  requestTicketCancellation,
+} from "./matchmaking-ticket.js";
 import type {
   MatchmakingJoinOptions,
   MatchmakingPoolReference,
