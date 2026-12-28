@@ -63,6 +63,22 @@ export const SELECT_TICKET = `SELECT
           party_revision AS partyRevision
          FROM flarelobby_matchmaking_tickets`;
 
+export const MATCH_INTENT_COLUMNS = `match_id AS matchId,
+          candidate_id AS candidateId,
+          pool_id AS poolId,
+          room_id AS roomId,
+          candidate_json AS candidateJson,
+          initialization_json AS initializationJson,
+          status,
+          attempt_count AS attemptCount,
+          max_attempts AS maxAttempts,
+          next_attempt_at AS nextAttemptAt,
+          last_error_code AS lastErrorCode,
+          result_json AS resultJson,
+          created_at AS createdAt,
+          updated_at AS updatedAt,
+          completed_at AS completedAt`;
+
 export class TicketPersistence {
   constructor(
     private readonly ctx: DurableObjectState,
@@ -221,23 +237,7 @@ export class TicketPersistence {
   public readMatchIntentByMatchId(matchId: string): MatchIntentRow | undefined {
     return this.ctx.storage.sql
       .exec<MatchIntentRow>(
-        `SELECT
-          match_id AS matchId,
-          candidate_id AS candidateId,
-          pool_id AS poolId,
-          room_id AS roomId,
-          candidate_json AS candidateJson,
-          initialization_json AS initializationJson,
-          status,
-          attempt_count AS attemptCount,
-          max_attempts AS maxAttempts,
-          next_attempt_at AS nextAttemptAt,
-          last_error_code AS lastErrorCode,
-          result_json AS resultJson,
-          created_at AS createdAt,
-          updated_at AS updatedAt,
-          completed_at AS completedAt
-         FROM flarelobby_matchmaking_match_intents
+        `SELECT ${MATCH_INTENT_COLUMNS} FROM flarelobby_matchmaking_match_intents
          WHERE match_id = ?`,
         matchId,
       )
@@ -249,23 +249,7 @@ export class TicketPersistence {
   ): MatchIntentRow | undefined {
     return this.ctx.storage.sql
       .exec<MatchIntentRow>(
-        `SELECT
-          match_id AS matchId,
-          candidate_id AS candidateId,
-          pool_id AS poolId,
-          room_id AS roomId,
-          candidate_json AS candidateJson,
-          initialization_json AS initializationJson,
-          status,
-          attempt_count AS attemptCount,
-          max_attempts AS maxAttempts,
-          next_attempt_at AS nextAttemptAt,
-          last_error_code AS lastErrorCode,
-          result_json AS resultJson,
-          created_at AS createdAt,
-          updated_at AS updatedAt,
-          completed_at AS completedAt
-         FROM flarelobby_matchmaking_match_intents
+        `SELECT ${MATCH_INTENT_COLUMNS} FROM flarelobby_matchmaking_match_intents
          WHERE candidate_id = ?`,
         candidateId,
       )

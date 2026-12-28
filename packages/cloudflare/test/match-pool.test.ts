@@ -714,6 +714,40 @@ describe("Match Pool Durable Object", () => {
     });
   });
 
+  it("先頭のキャンセルで探索範囲に入った組を期限前に成立させる", async () => {
+    const { stub } = await createInitializedPool();
+    await stub.configureSearchPolicy({
+      maxTicketsPerSearch: 2,
+      stages: [{ afterMs: 0, maxRatingDifference: 10 }],
+    });
+    const principal = await createGatewayPrincipal("first");
+    const expiresAt = Date.now() + 60_000;
+    const first = await stub.createTicket(
+      createTicketOptions(principal, { rating: 1200, expiresAt }),
+    );
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec(
+        "UPDATE flarelobby_matchmaking_tickets SET queued_at = ?",
+        new Date(Date.now() - 1000).toISOString(),
+      );
+    });
+    for (const id of ["second", "third"])
+      await stub.createTicket(
+        createTicketOptions(await createGatewayPrincipal(id), { expiresAt }),
+      );
+    await runInDurableObject(stub, async (instance) => {
+      expect((await instance.getSnapshot())?.waitingCount).toBe(3);
+      await instance.cancelTicket({
+        gatewayPrincipal: principal,
+        ticketId: first.id,
+      });
+      expect(await instance.getNextAlarm()).toBeLessThan(expiresAt);
+      await instance.alarm();
+      expect((await instance.getSnapshot())?.activeCount).toBe(0);
+      expect(await instance.getNextAlarm()).toBeNull();
+    });
+  });
+
   it("旧版の探索上限1は保存値を変更せず2として読み込む", async () => {
     const { stub } = await createInitializedPool();
     await runInDurableObject(stub, async (instance, state) => {
@@ -731,7 +765,7 @@ describe("Match Pool Durable Object", () => {
     });
   });
 
-  it("v5 の待機チケットとイベントを維持したまま v6 に移行し、再起動できる", async () => {
+  it("v5 の待機チケットとイベントを維持したまま v7 に移行し、再起動できる", async () => {
     const { stub } = await createInitializedPool();
     const principal = await createGatewayPrincipal(crypto.randomUUID());
     const ticket = await stub.createTicket(createTicketOptions(principal));
@@ -741,12 +775,22 @@ describe("Match Pool Durable Object", () => {
       state.storage.sql.exec(`
         ALTER TABLE flarelobby_matchmaking_events DROP COLUMN search_width;
         ALTER TABLE flarelobby_matchmaking_pools DROP COLUMN continue_search_at;
-        DELETE FROM flarelobby_matchmaking_schema_migrations WHERE version = 6;
+        DROP INDEX idx_flarelobby_matchmaking_waiting_order;
+        DELETE FROM flarelobby_matchmaking_schema_migrations WHERE version >= 6;
       `);
     });
     await evictDurableObject(stub);
     expect(await stub.getTicketEvents(query)).toEqual(events);
     expect((await stub.getSnapshot())?.waitingCount).toBe(1);
+    await runInDurableObject(stub, (_, state) => {
+      expect(
+        state.storage.sql
+          .exec(
+            "SELECT name FROM sqlite_master WHERE name = 'idx_flarelobby_matchmaking_waiting_order'",
+          )
+          .toArray(),
+      ).toHaveLength(1);
+    });
     await evictDurableObject(stub);
     expect(await stub.getTicketEvents(query)).toEqual(events);
   });

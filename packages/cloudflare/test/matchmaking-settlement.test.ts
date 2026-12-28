@@ -538,6 +538,29 @@ describe("Matchmaking match settlement", () => {
     };
   }
 
+  it("古い初期化の失敗で進行中の最終試行を取り消さない", async () => {
+    const { stub, first, second, pending, retryAt } =
+      await reserveWithRoomConflict();
+    await runInDurableObject(stub, async (instance, state) => {
+      const previous = instance.processPendingMatches({ now: retryAt });
+      // 競合する Room の応答前に、次の試行が成立意図を取得した状態に進める。
+      state.storage.sql.exec(
+        `UPDATE flarelobby_matchmaking_match_intents SET attempt_count = 3
+         WHERE match_id = ? AND status = 'initializing' AND attempt_count = 2`,
+        pending.matchId,
+      );
+      await previous;
+      expect(await instance.getMatchIntent(pending.matchId)).toMatchObject({
+        status: "initializing",
+        attemptCount: 3,
+      });
+      for (const ticket of [first, second])
+        expect(await instance.getTicket(ticket.id)).toMatchObject({
+          status: "reserved",
+        });
+    });
+  });
+
   it("予約の再送や未初期化 Room への成立要求では予約を維持し、初期化後だけ一度成立する", async () => {
     const { stub, first, second, firstPrincipal, candidate, roomId, pending } =
       await reserveWithRoomConflict();

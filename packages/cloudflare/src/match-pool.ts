@@ -172,7 +172,6 @@ export class MatchPoolDurableObject
             await this.settlement.processPendingMatches({
               observability: context,
             });
-            await this.search.synchronizeAlarm();
           }
 
           if (
@@ -288,9 +287,9 @@ export class MatchPoolDurableObject
       );
       this.search.searchAndReserveCandidatesAt(Date.now());
       await this.settlement.processPendingMatches();
+    } else {
+      await this.search.synchronizeAlarm();
     }
-
-    await this.search.synchronizeAlarm();
     return parseSearchPolicy(searchPolicyJson);
   }
 
@@ -394,7 +393,6 @@ export class MatchPoolDurableObject
         ? {}
         : { observability: options.observability }),
     });
-    await this.search.synchronizeAlarm();
     return result;
   }
 
@@ -567,7 +565,6 @@ export class MatchPoolDurableObject
         ? {}
         : { observability: options.observability },
     );
-    await this.search.synchronizeAlarm();
 
     const reservedFirst = this.store.readTicket(firstId);
     const reservedSecond = this.store.readTicket(secondId);

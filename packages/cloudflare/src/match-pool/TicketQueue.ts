@@ -78,7 +78,6 @@ export class TicketQueue {
           options.observability ?? createObservabilityContext(undefined),
       });
       const currentTicket = this.store.readTicket(storedTicket.id);
-      await this.search.synchronizeAlarm();
       return currentTicket ?? storedTicket;
     }
 
@@ -418,7 +417,7 @@ export class TicketQueue {
       });
     }
     if (cancelledNow) await this.store.releaseTicketQueues([row]);
-    await this.search.synchronizeAlarm();
+    await this.search.synchronizeAlarm(cancelledNow);
 
     if (cancelledNow) {
       const sink = createObservabilitySink(this.env.FLARE_LOBBY_ANALYTICS);
@@ -475,7 +474,7 @@ export class TicketQueue {
     }
 
     const [ticket] = await this.expireRows([row], now);
-    await this.search.synchronizeAlarm();
+    await this.search.synchronizeAlarm(true);
 
     if (ticket === undefined) throw new FlareLobbyError("CONNECTION_FAILED");
     return ticket;
@@ -486,7 +485,7 @@ export class TicketQueue {
   ): Promise<readonly MatchmakingTicketRecord[]> {
     const normalizedNow = normalizeNow(now);
     const expired = await this.expireDueTicketsAt(normalizedNow);
-    await this.search.synchronizeAlarm();
+    await this.search.synchronizeAlarm(expired.length > 0);
     return Object.freeze(expired);
   }
 
