@@ -474,6 +474,14 @@ describe("@flarelobby/client party", () => {
 
     await expect(party.leave()).resolves.toEqual({ dissolved: false });
     expect(party.connectionStatus).toBe("disconnected");
+    const count = vi.mocked(fetch).mock.calls.length;
+    await expect(party.leave()).resolves.toEqual({ dissolved: false });
+    await expect(party.invite("player-2")).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(fetch).toHaveBeenCalledTimes(count);
+    party.dispose();
+    await expect(party.leave()).rejects.toMatchObject({ code: "CANCELLED" });
     const [, init] = vi
       .mocked(fetch)
       .mock.calls.find(([input]) =>

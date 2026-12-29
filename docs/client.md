@@ -309,7 +309,9 @@ const unsubscribe = party.on("update", (event) => {
 メンバーが 2 未満になった時点でサーバー側が自動解散します。リーダーだけが
 `transferLeadership()` と `dissolve()` を実行できます。`dissolved` イベントを受信するか、
 `leave()`・`dissolve()` が成功すると、ハンドルはイベント購読を終了し、以降の状態変更を
-破棄します。
+破棄します。互換性のため、このハンドルの `party.dissolved` は退出・解散のどちらでも `true` です。
+パーティー自体が解散したかは `leave()` の戻り値の `dissolved` で確認してください。
+終了後の `leave()` と `refresh()` は保存済みの結果を返し、その他の変更操作は `CONFLICT` になります。
 
 `getParty()` で再取得したリーダーも `cancelQueue()` を使えます。`dispose()` 後のハンドル操作は `CANCELLED` になります。招待作成と期限切れでも revision が進み、失効時には `invite_expired` が届きます。
 

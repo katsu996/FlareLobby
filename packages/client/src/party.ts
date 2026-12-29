@@ -163,6 +163,7 @@ export interface Party<TApp extends AnyFlareLobbyApp = FlareLobbyApp> {
   readonly id: string;
   readonly snapshot: PartySnapshot;
   readonly revision: number;
+  /** 退出または解散で購読を終了したか。パーティー自体の解散は leave() の戻り値で判定する。 */
   readonly dissolved: boolean;
   readonly connectionStatus: PartyConnectionStatus;
   on(eventName: "update", listener: PartyUpdateListener): () => void;
@@ -349,7 +350,7 @@ export function createPartyApi<TApp extends AnyFlareLobbyApp = FlareLobbyApp>(
 
 class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
   private snapshotState: PartySnapshot;
-  private dissolvedState = false;
+  private membership: "active" | "left" | "dissolved" = "active";
   private readonly transport: PartyTransport<TApp>;
   private readonly reconnect: EventReconnect;
   private readonly updateListeners = new Set<PartyUpdateListener>();
@@ -370,7 +371,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     this.transport = transport;
     this.snapshotState = snapshot;
     this.reconnect = new EventReconnect(reconnectOptions, {
-      stopped: () => this.stopped || this.dissolvedState,
+      stopped: () => this.stopped || this.dissolved,
       connect: () => this.connect(),
       status: (status) => this.setConnectionStatus(status),
     });
@@ -389,7 +390,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
   }
 
   public get dissolved(): boolean {
-    return this.dissolvedState;
+    return this.membership !== "active";
   }
 
   public get connectionStatus(): PartyConnectionStatus {
@@ -419,22 +420,21 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
   }
 
   public async start(signal?: AbortSignal): Promise<void> {
-    if (this.stopped || this.dissolvedState) {
-      return;
-    }
-
+    if (this.stopped || this.dissolved) return;
     await this.connect(signal);
   }
 
   private assertActive(): void {
     if (this.stopped) throw new FlareLobbyError("CANCELLED");
+    if (this.dissolved) throw new FlareLobbyError("CONFLICT");
   }
 
   public async refresh(
     options: PartyRequestOptions = {},
   ): Promise<PartySnapshot> {
-    this.assertActive();
+    if (this.stopped) throw new FlareLobbyError("CANCELLED");
     throwIfAborted(options.signal);
+    if (this.dissolved) return this.snapshotState;
     const raw = await this.transport.request<unknown>(
       createPartyPath(this.id),
       requestSignalOptions(options.signal),
@@ -478,7 +478,10 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
   public async leave(
     options: PartyOperationOptions = {},
   ): Promise<{ readonly dissolved: boolean }> {
-    this.assertActive();
+    if (this.stopped) throw new FlareLobbyError("CANCELLED");
+    throwIfAborted(options.signal);
+    if (this.dissolved)
+      return Object.freeze({ dissolved: this.membership === "dissolved" });
     const requestId =
       options.requestId ?? createRequestId(this.transport.requestIdFactory);
     const raw = await this.transport.request<unknown>(
@@ -490,8 +493,10 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
         ...requestSignalOptions(options.signal),
       },
     );
-    const dissolved = isRecord(raw) && raw["dissolved"] === true;
-    this.settle();
+    if (!isRecord(raw) || typeof raw["dissolved"] !== "boolean")
+      throw new FlareLobbyError("CONNECTION_FAILED");
+    const dissolved = raw["dissolved"];
+    this.settle(dissolved ? "dissolved" : "left");
     return deepFreeze({ dissolved });
   }
 
@@ -543,7 +548,6 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     options: PartyQueueJoinOptions = {},
   ): Promise<MatchmakingTicket<TApp>> {
     this.assertActive();
-    if (this.dissolvedState) throw new FlareLobbyError("CONFLICT");
     return this.transport
       .startQueue(pool, { ...options, partyId: this.id })
       .then((ticket) => {
@@ -625,7 +629,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
       requestSignalOptions(signal),
     );
 
-    if (this.stopped || this.dissolvedState) {
+    if (this.stopped || this.dissolved) {
       connection.close(1000, "party closed");
       return;
     }
@@ -685,7 +689,7 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
       return false;
     }
 
-    if (this.dissolvedState) {
+    if (this.stopped || this.dissolved) {
       return false;
     }
 
@@ -713,18 +717,16 @@ class PartyImpl<TApp extends AnyFlareLobbyApp> implements Party<TApp> {
     }
   }
 
-  private settle(): void {
-    this.dissolvedState = true;
+  private settle(reason: "left" | "dissolved" = "dissolved"): void {
+    if (this.stopped || this.dissolved) return;
+    this.membership = reason;
     this.stopConnection();
     this.onSettled?.();
   }
 
   private requestResync(): void {
     /* v8 ignore next -- 破棄・解散時は接続購読が外れるため、不整合通知は現役接続のみの防御です。 */
-    if (this.stopped || this.dissolvedState) {
-      return;
-    }
-
+    if (this.stopped || this.dissolved) return;
     this.session.resync("party resync");
   }
 

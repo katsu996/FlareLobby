@@ -46,6 +46,38 @@ interface TestMember {
 }
 
 describe("Party Durable Object", () => {
+  it("再送結果の保存失敗で招待と履歴を戻し、再試行の Snapshot を一致させる", async () => {
+    const stub = env.FLARE_LOBBY_PARTIES.getByName(newPartyId());
+    const gatewayPrincipal = await createGatewayPrincipal(crypto.randomUUID());
+    const created = await stub.createParty({
+      gatewayPrincipal,
+      requestId: "create",
+    });
+    const request = {
+      gatewayPrincipal,
+      requestId: "invite",
+      playerId: "guest",
+    };
+    await runInDurableObject(
+      stub,
+      async (instance: PartyDurableObject, state) => {
+        state.storage.sql.exec(
+          `CREATE TRIGGER fail_command BEFORE INSERT ON flarelobby_party_processed_commands BEGIN SELECT RAISE(ABORT, 'command failed'); END;`,
+        );
+        await expect(instance.inviteMember(request)).rejects.toThrow();
+        state.storage.sql.exec("DROP TRIGGER fail_command");
+        expect(await instance.getSnapshot({ gatewayPrincipal })).toEqual(
+          created,
+        );
+        expect(await instance.getEvents({ gatewayPrincipal })).toHaveLength(1);
+      },
+    );
+    const invite = await stub.inviteMember(request);
+    expect(await stub.inviteMember(request)).toEqual(invite);
+    expect(
+      (await stub.getEvents({ gatewayPrincipal })).at(-1)?.snapshot,
+    ).toEqual(await stub.getSnapshot({ gatewayPrincipal }));
+  });
   it("旧イベント表の連番と履歴を残して招待失効を記録する", async () => {
     const stub = env.FLARE_LOBBY_PARTIES.getByName(newPartyId());
     const leader = await createGatewayPrincipal(crypto.randomUUID());

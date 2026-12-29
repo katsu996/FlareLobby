@@ -219,18 +219,17 @@ export class PartyDurableObject extends DurableObject<Env> {
     await this.claimMembership(principal.playerId, this.partyName);
 
     const now = Date.now();
-    this.store.createParty(normalized.maxPartySize, principal.playerId, now);
-
-    const snapshot = this.store.requireSnapshot();
-    this.appendEvent("created", now);
-    this.store.recordProcessedCommand({
-      requestId: normalized.requestId,
-      command: "party.create",
-      playerId: principal.playerId,
-      payloadJson: normalized.payloadJson,
-      resultJson: JSON.stringify(snapshot),
-      createdAt: now,
-    });
+    const snapshot = this.commitChange(
+      () => {
+        this.store.createParty(
+          normalized.maxPartySize,
+          principal.playerId,
+          now,
+        );
+        return this.appendEvent("created", now);
+      },
+      { command: "party.create", playerId: principal.playerId, normalized },
+    );
     await this.synchronizeAlarm();
     return snapshot;
   }
@@ -287,17 +286,19 @@ export class PartyDurableObject extends DurableObject<Env> {
       expiresAt: new Date(expiresAtMs).toISOString(),
       createdAt: new Date(now).toISOString(),
     });
-    this.store.saveInvite(invite);
-    this.store.bumpRevision(now);
-    this.appendEvent("invite_created", now);
-    this.store.recordProcessedCommand({
-      requestId: normalized.requestId,
-      command: "party.invite",
-      playerId: principal.playerId,
-      payloadJson: normalized.payloadJson,
-      resultJson: JSON.stringify(invite),
-      createdAt: now,
-    });
+    this.commitChange(
+      () => {
+        this.store.saveInvite(invite);
+        this.store.bumpRevision(now);
+        return this.appendEvent("invite_created", now);
+      },
+      {
+        command: "party.invite",
+        playerId: principal.playerId,
+        normalized,
+        result: invite,
+      },
+    );
     await this.synchronizeAlarm();
     return invite;
   }
@@ -361,18 +362,14 @@ export class PartyDurableObject extends DurableObject<Env> {
     await this.claimMembership(principal.playerId, this.partyName);
 
     const now = Date.now();
-    this.store.acceptInvite(principal.playerId, normalized.token, now);
-    this.store.bumpRevision(now);
-    const snapshot = this.store.requireSnapshot();
-    this.appendEvent("member_joined", now);
-    this.store.recordProcessedCommand({
-      requestId: normalized.requestId,
-      command: "party.accept",
-      playerId: principal.playerId,
-      payloadJson: normalized.payloadJson,
-      resultJson: JSON.stringify(snapshot),
-      createdAt: now,
-    });
+    const snapshot = this.commitChange(
+      () => {
+        this.store.acceptInvite(principal.playerId, normalized.token, now);
+        this.store.bumpRevision(now);
+        return this.appendEvent("member_joined", now);
+      },
+      { command: "party.accept", playerId: principal.playerId, normalized },
+    );
     await this.synchronizeAlarm();
     return snapshot;
   }
@@ -419,35 +416,33 @@ export class PartyDurableObject extends DurableObject<Env> {
       memberRows.find((row) => row.playerId === leavingPlayerId)?.role ===
       "leader";
     const remaining = memberRows.length - 1;
-    if (remaining < 2) {
-      this.dissolveInternal();
-    } else {
-      this.store.removeMember(leavingPlayerId);
-      if (wasLeader) {
-        // リーダーの自発的退出では解散せず、最古参メンバーへ権限を移譲します
-        // (ADR-0005)。readMemberRows() は参加時刻の昇順で返します。
-        const nextLeader = this.store.readMemberRows()[0];
-        if (nextLeader !== undefined) {
-          this.store.updateLeader(nextLeader.playerId);
+    const snapshot = this.commitChange(
+      () => {
+        if (remaining < 2) return this.dissolveInternal();
+        this.store.removeMember(leavingPlayerId);
+        if (wasLeader) {
+          // リーダーの自発的退出では解散せず、最古参メンバーへ権限を移譲します
+          // (ADR-0005)。readMemberRows() は参加時刻の昇順で返します。
+          const nextLeader = memberRows.find(
+            (member) => member.playerId !== leavingPlayerId,
+          );
+          if (nextLeader !== undefined) {
+            this.store.updateLeader(nextLeader.playerId);
+          }
         }
-      }
-      const now = Date.now();
-      this.store.bumpRevision(now);
-      this.appendEvent("member_left", now);
-    }
-    const result = remaining < 2 ? null : this.store.requireSnapshot();
-    if (normalized.requestId !== null) {
-      this.store.recordProcessedCommand({
-        requestId: normalized.requestId,
+        const now = Date.now();
+        this.store.bumpRevision(now);
+        return this.appendEvent("member_left", now);
+      },
+      {
         command: "party.leave",
         playerId: leavingPlayerId,
-        payloadJson: normalized.payloadJson,
-        resultJson: JSON.stringify(result ?? { dissolved: true }),
-        createdAt: Date.now(),
-      });
-    }
+        normalized,
+        ...(remaining < 2 ? { result: { dissolved: true } } : {}),
+      },
+    );
     await this.flushMembershipReleases();
-    return result;
+    return remaining < 2 ? null : snapshot;
   }
 
   /** リーダー権限を別のメンバーへ移譲します。 */
@@ -481,18 +476,14 @@ export class PartyDurableObject extends DurableObject<Env> {
     }
 
     const now = Date.now();
-    this.store.updateLeader(normalized.targetPlayerId);
-    this.store.bumpRevision(now);
-    const snapshot = this.store.requireSnapshot();
-    this.appendEvent("leader_transferred", now);
-    this.store.recordProcessedCommand({
-      requestId: normalized.requestId,
-      command: "party.transfer",
-      playerId: principal.playerId,
-      payloadJson: normalized.payloadJson,
-      resultJson: JSON.stringify(snapshot),
-      createdAt: now,
-    });
+    const snapshot = this.commitChange(
+      () => {
+        this.store.updateLeader(normalized.targetPlayerId);
+        this.store.bumpRevision(now);
+        return this.appendEvent("leader_transferred", now);
+      },
+      { command: "party.transfer", playerId: principal.playerId, normalized },
+    );
     await this.synchronizeAlarm();
     return snapshot;
   }
@@ -536,18 +527,11 @@ export class PartyDurableObject extends DurableObject<Env> {
         throw new FlareLobbyError("CONFLICT");
     }
 
-    const snapshot = this.dissolveInternal();
-
-    if (normalized.requestId !== null) {
-      this.store.recordProcessedCommand({
-        requestId: normalized.requestId,
-        command: "party.dissolve",
-        playerId: principal.playerId,
-        payloadJson: normalized.payloadJson,
-        resultJson: JSON.stringify(snapshot),
-        createdAt: Date.now(),
-      });
-    }
+    const snapshot = this.commitChange(() => this.dissolveInternal(), {
+      command: "party.dissolve",
+      playerId: principal.playerId,
+      normalized,
+    });
     await this.flushMembershipReleases();
     return snapshot;
   }
@@ -625,10 +609,11 @@ export class PartyDurableObject extends DurableObject<Env> {
     }
 
     const now = Date.now();
-    this.store.setQueue(options.ticketId, options.poolKey, now);
-    this.store.bumpRevision(now);
-    const snapshot = this.store.requireSnapshot();
-    this.appendEvent("queue_started", now);
+    const snapshot = this.commitChange(() => {
+      this.store.setQueue(options.ticketId, options.poolKey, now);
+      this.store.bumpRevision(now);
+      return this.appendEvent("queue_started", now);
+    });
     await this.synchronizeAlarm();
 
     return {
@@ -650,28 +635,35 @@ export class PartyDurableObject extends DurableObject<Env> {
       return;
     }
     const now = Date.now();
-    this.store.setQueue(null, null, now);
-    this.store.bumpRevision(now);
-    this.appendEvent("queue_ended", now);
+    this.commitChange(() => {
+      this.store.setQueue(null, null, now);
+      this.store.bumpRevision(now);
+      return this.appendEvent("queue_ended", now);
+    });
     await this.synchronizeAlarm();
   }
 
   /** Alarm は期限切れ招待の掃除と無活動パーティーの削除を行います。 */
   public override async alarm(): Promise<void> {
     const now = Date.now();
-    this.store.purgeCommands(now);
-    const expired = this.store.purgeInvites(now);
-    const state = this.store.readStateRow();
-    if (
-      state !== undefined &&
-      state.queuedTicketId === null &&
-      state.updatedAt + DEFAULT_PARTY_IDLE_TTL_MS <= now
-    ) {
-      this.dissolveInternal();
-    } else if (state && expired) {
-      this.store.bumpRevision(state.updatedAt);
-      this.appendEvent("invite_expired", now);
-    }
+    const event = this.ctx.storage.transactionSync(() => {
+      this.store.purgeCommands(now);
+      const expired = this.store.purgeInvites(now);
+      const state = this.store.readStateRow();
+      if (
+        state !== undefined &&
+        state.queuedTicketId === null &&
+        state.updatedAt + DEFAULT_PARTY_IDLE_TTL_MS <= now
+      ) {
+        return this.dissolveInternal();
+      }
+      if (state && expired) {
+        this.store.bumpRevision(state.updatedAt);
+        return this.appendEvent("invite_expired", now);
+      }
+      return null;
+    });
+    if (event) this.notifyPartyEvent(event);
     await this.flushMembershipReleases();
   }
 
@@ -789,7 +781,34 @@ export class PartyDurableObject extends DurableObject<Env> {
     }
   }
 
-  private dissolveInternal(): PartySnapshot {
+  private commitChange(
+    change: () => PartyEvent,
+    replay?: {
+      command: string;
+      playerId: PlayerId;
+      normalized: { requestId: string | null; payloadJson: string };
+      result?: PartyInvite | { dissolved: boolean };
+    },
+  ): PartySnapshot {
+    const event = this.ctx.storage.transactionSync(() => {
+      const recorded = change();
+      if (replay && replay.normalized.requestId !== null) {
+        this.store.recordProcessedCommand({
+          requestId: replay.normalized.requestId,
+          command: replay.command,
+          playerId: replay.playerId,
+          payloadJson: replay.normalized.payloadJson,
+          resultJson: JSON.stringify(replay.result ?? recorded.snapshot),
+          createdAt: Date.now(),
+        });
+      }
+      return recorded;
+    });
+    this.notifyPartyEvent(event);
+    return event.snapshot;
+  }
+
+  private dissolveInternal(): PartyEvent {
     const now = Date.now();
     this.store.bumpRevision(now);
     const before = this.store.requireSnapshot();
@@ -801,31 +820,21 @@ export class PartyDurableObject extends DurableObject<Env> {
       invites: [],
       queuedTicket: null,
     });
-    this.appendEventWithSnapshot("dissolved", dissolved, now);
+    const event = this.store.appendEvent("dissolved", dissolved, now);
     // 解散済みパーティーは識別単位ごと削除し、以降の参照は存在しない扱いにします。
     this.store.deletePartyState();
-    return dissolved;
+    return event;
   }
 
   private appendEvent(
     type: PartyEvent["type"],
     occurredAtMs: number,
   ): PartyEvent {
-    return this.appendEventWithSnapshot(
+    return this.store.appendEvent(
       type,
       this.store.requireSnapshot(),
       occurredAtMs,
     );
-  }
-
-  private appendEventWithSnapshot(
-    type: PartyEvent["type"],
-    snapshot: PartySnapshot,
-    occurredAtMs: number,
-  ): PartyEvent {
-    const event = this.store.appendEvent(type, snapshot, occurredAtMs);
-    this.notifyPartyEvent(event);
-    return event;
   }
 
   private notifyPartyEvent(event: PartyEvent): void {
