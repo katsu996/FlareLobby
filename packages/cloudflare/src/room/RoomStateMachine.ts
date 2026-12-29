@@ -1,6 +1,10 @@
 import { FlareLobbyError, isSafeTimestamp } from "@flarelobby/core";
 import type { RoomSnapshot, RoomStatus, Timestamp } from "@flarelobby/core";
-import type { RoomStateTransitionOptions, RoomRow } from "./RoomTypes.js";
+import type {
+  CommitRoomChange,
+  RoomStateTransitionOptions,
+  RoomRow,
+} from "./RoomTypes.js";
 import { ROOM_RETENTION_OPERATION_ID } from "./RoomConstants.js";
 
 /**
@@ -75,8 +79,7 @@ export interface TransitionContext {
   synchronizeAlarm(): Promise<void>;
   /** スナップショットを読み取る */
   readSnapshot(): RoomSnapshot | null;
-  /** スナップショットをブロードキャストする */
-  broadcastRoomSnapshot(snapshot: RoomSnapshot): void;
+  commitChange: CommitRoomChange;
   /** カスタムルームインデックス同期をキューイングする */
   enqueueCustomRoomIndexSync(): Promise<void>;
 }
@@ -140,21 +143,20 @@ export async function executeTransition(
   const retentionDueAt =
     transition.status === "finished" ? roomRetentionDueAt(room) : null;
 
-  writeRoomState(
-    context,
-    transition.status,
-    transition.at,
-    room.revision + 1,
-    retentionDueAt,
-  );
+  const snapshot = context.commitChange((record) => {
+    writeRoomState(
+      context,
+      transition.status,
+      transition.at,
+      room.revision + 1,
+      retentionDueAt,
+    );
+    const updated = context.readSnapshot();
+    if (updated === null) throw new FlareLobbyError("CONNECTION_FAILED");
+    record(updated);
+    return updated;
+  });
   await context.synchronizeAlarm();
-
-  const snapshot = context.readSnapshot();
-  if (snapshot === null) {
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-
-  context.broadcastRoomSnapshot(snapshot);
   await context.enqueueCustomRoomIndexSync();
 
   return { snapshot, retentionDueAt };

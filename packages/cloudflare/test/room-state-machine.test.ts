@@ -47,7 +47,7 @@ function context(
     exec: vi.fn(),
     synchronizeAlarm: vi.fn(async () => undefined),
     readSnapshot: () => ({ revision: 2 }) as unknown as RoomSnapshot,
-    broadcastRoomSnapshot: vi.fn(),
+    commitChange: (change) => change(vi.fn()),
     enqueueCustomRoomIndexSync: vi.fn(async () => undefined),
     ...overrides,
   };

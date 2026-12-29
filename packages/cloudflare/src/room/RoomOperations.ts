@@ -1,8 +1,9 @@
 import type { RoomPersistence } from "./RoomPersistence.js";
 import { roomRetentionDueAt, writeRoomState } from "./RoomStateMachine.js";
 import { FlareLobbyError } from "@flarelobby/core";
-import type { RoomSnapshot } from "@flarelobby/core";
+import type { JsonValue, RoomSnapshot } from "@flarelobby/core";
 import type {
+  CommitRoomChange,
   NormalizedOperationRequest,
   RoomParticipantOperationOptions,
   RoomSetReadyOptions,
@@ -60,7 +61,7 @@ export interface RoomOperationsDependencies {
     | "restoreOperationResult"
     | "incrementRevision"
     | "readRequiredSnapshot"
-    | "storeOperationResult"
+    | "writeProcessedCommand"
     | "teamExists"
     | "readParticipantById"
     | "setHost"
@@ -83,8 +84,7 @@ export interface RoomOperationsDependencies {
   }>;
   /** SQL 実行 */
   exec(sql: string, ...args: SqlStorageValue[]): void;
-  /** スナップショットをブロードキャスト */
-  broadcastRoomSnapshot(snapshot: RoomSnapshot): void;
+  commitChange: CommitRoomChange;
   /** カスタムルームインデックス同期をキューイング */
   enqueueCustomRoomIndexSync(): Promise<void>;
 }
@@ -96,17 +96,29 @@ export interface RoomOperationsDependencies {
 export class RoomOperations {
   constructor(private readonly deps: RoomOperationsDependencies) {}
 
-  private commitOperation(
+  private async commitOperation(
     request: NormalizedOperationRequest,
     command: string,
+    apply: (record: (snapshot: RoomSnapshot) => void) => void,
   ): Promise<RoomOperationResult> {
-    const snapshot = this.deps.persistence.readRequiredSnapshot();
-    this.deps.broadcastRoomSnapshot(snapshot);
-    return this.deps.persistence.storeOperationResult(
-      request,
-      command,
-      snapshot,
-    );
+    const { persistence } = this.deps;
+    const result = this.deps.commitChange((record) => {
+      apply(record);
+      const snapshot = persistence.readRequiredSnapshot();
+      if (request.requestId !== null) {
+        persistence.writeProcessedCommand({
+          requestId: request.requestId,
+          command,
+          payload: request.payload,
+          result: snapshot as unknown as JsonValue,
+        });
+      }
+      record(snapshot);
+      return snapshot;
+    });
+    if (request.requestId !== null || command === ROOM_CLOSE_COMMAND)
+      await persistence.synchronizeAlarm();
+    return result;
   }
 
   /** 自身の準備状態を変更します。 */
@@ -133,16 +145,16 @@ export class RoomOperations {
 
     assertPlayerRole(actor.participant.kind);
 
-    this.deps.exec(
-      `UPDATE flarelobby_room_participants
+    return this.commitOperation(request, ROOM_SET_READY_COMMAND, () => {
+      this.deps.exec(
+        `UPDATE flarelobby_room_participants
        SET ready = ?
        WHERE participant_id = ?`,
-      normalized.ready ? 1 : 0,
-      actor.participant.participantId,
-    );
-    this.deps.persistence.incrementRevision(actor.room.revision);
-
-    return this.commitOperation(request, ROOM_SET_READY_COMMAND);
+        normalized.ready ? 1 : 0,
+        actor.participant.participantId,
+      );
+      this.deps.persistence.incrementRevision(actor.room.revision);
+    });
   }
 
   /** 自身のチームを選択します。 */
@@ -179,16 +191,16 @@ export class RoomOperations {
       });
     }
 
-    this.deps.exec(
-      `UPDATE flarelobby_room_participants
+    return this.commitOperation(request, ROOM_SELECT_TEAM_COMMAND, () => {
+      this.deps.exec(
+        `UPDATE flarelobby_room_participants
        SET team_id = ?
        WHERE participant_id = ?`,
-      normalized.teamId,
-      actor.participant.participantId,
-    );
-    this.deps.persistence.incrementRevision(actor.room.revision);
-
-    return this.commitOperation(request, ROOM_SELECT_TEAM_COMMAND);
+        normalized.teamId,
+        actor.participant.participantId,
+      );
+      this.deps.persistence.incrementRevision(actor.room.revision);
+    });
   }
 
   /** ルーム設定を更新します（ホスト専用）。 */
@@ -221,17 +233,18 @@ export class RoomOperations {
       ...normalized.settings,
     });
 
-    this.deps.exec(
-      `UPDATE flarelobby_rooms
-       SET settings_json = ?, revision = ?
-       WHERE singleton_id = 1`,
-      settingsJson,
-      actor.room.revision + 1,
-    );
-
     const result = await this.commitOperation(
       request,
       ROOM_UPDATE_SETTINGS_COMMAND,
+      () => {
+        this.deps.exec(
+          `UPDATE flarelobby_rooms
+       SET settings_json = ?, revision = ?
+       WHERE singleton_id = 1`,
+          settingsJson,
+          actor.room.revision + 1,
+        );
+      },
     );
     await this.deps.enqueueCustomRoomIndexSync();
     return result;
@@ -278,10 +291,10 @@ export class RoomOperations {
       });
     }
 
-    this.deps.persistence.setHost(target);
-    this.deps.persistence.incrementRevision(actor.room.revision);
-
-    return this.commitOperation(request, ROOM_TRANSFER_HOST_COMMAND);
+    return this.commitOperation(request, ROOM_TRANSFER_HOST_COMMAND, () => {
+      this.deps.persistence.setHost(target);
+      this.deps.persistence.incrementRevision(actor.room.revision);
+    });
   }
 
   /** 参加者を強制退出させます（ホスト専用）。 */
@@ -333,10 +346,14 @@ export class RoomOperations {
       });
     }
 
-    this.deps.persistence.removeParticipant(target.participantId);
-    this.deps.persistence.incrementRevision(actor.room.revision);
-
-    const result = await this.commitOperation(request, ROOM_KICK_COMMAND);
+    const result = await this.commitOperation(
+      request,
+      ROOM_KICK_COMMAND,
+      () => {
+        this.deps.persistence.removeParticipant(target.participantId);
+        this.deps.persistence.incrementRevision(actor.room.revision);
+      },
+    );
     await this.deps.enqueueCustomRoomIndexSync();
     return result;
   }
@@ -378,29 +395,27 @@ export class RoomOperations {
     const preparationRevision = actor.room.revision + 1;
     const startedAt = normalized.at;
 
-    // 公開状態遷移の規約に従い、開始操作の内部で準備中を経由します。
-    // 2 つの SQL 更新には await を挟まないため、外部からは一つの原子的な
-    // Room 操作として観測されます。
-    writeRoomState(
-      this.deps,
-      "preparing",
-      startedAt,
-      preparationRevision,
-      null,
-    );
-    const preparingSnapshot = this.deps.persistence.readRequiredSnapshot();
-    this.deps.broadcastRoomSnapshot(preparingSnapshot);
-    writeRoomState(
-      this.deps,
-      "in_progress",
-      startedAt,
-      preparationRevision + 1,
-      null,
-    );
-
+    // 準備中と開始の両方を確定してから revision 順に配信する。
     const result = await this.commitOperation(
       request,
       ROOM_START_MATCH_COMMAND,
+      (record) => {
+        writeRoomState(
+          this.deps,
+          "preparing",
+          startedAt,
+          preparationRevision,
+          null,
+        );
+        record(this.deps.persistence.readRequiredSnapshot());
+        writeRoomState(
+          this.deps,
+          "in_progress",
+          startedAt,
+          preparationRevision + 1,
+          null,
+        );
+      },
     );
     await this.deps.enqueueCustomRoomIndexSync();
     return result;
@@ -420,17 +435,20 @@ export class RoomOperations {
       return existing;
     }
 
-    writeRoomState(
-      this.deps,
-      "finished",
-      normalized.at,
-      actor.room.revision + 1,
-      roomRetentionDueAt(actor.room),
+    const result = await this.commitOperation(
+      request,
+      ROOM_CLOSE_COMMAND,
+      () => {
+        writeRoomState(
+          this.deps,
+          "finished",
+          normalized.at,
+          actor.room.revision + 1,
+          roomRetentionDueAt(actor.room),
+        );
+      },
     );
-
-    const result = await this.commitOperation(request, ROOM_CLOSE_COMMAND);
     await this.deps.enqueueCustomRoomIndexSync();
-    await this.deps.persistence.synchronizeAlarm();
     return result;
   }
 }

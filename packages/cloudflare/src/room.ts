@@ -159,8 +159,7 @@ export class RoomDurableObject
       env,
       this.persistence,
       this.indexSync,
-      (message) => this.broadcastProtocolMessage(message),
-      (snapshot) => this.broadcastRoomSnapshot(snapshot),
+      (change) => this.commitChange(change),
     );
     this.operations = new RoomOperations({
       persistence: this.persistence,
@@ -169,7 +168,7 @@ export class RoomDurableObject
         this.authenticateParticipant(options),
       authenticateHost: (options) =>
         authenticateHost(this.auth, readRoomRow, readParticipantById, options),
-      broadcastRoomSnapshot: (snapshot) => this.broadcastRoomSnapshot(snapshot),
+      commitChange: (change) => this.commitChange(change),
       enqueueCustomRoomIndexSync: () =>
         this.indexSync.enqueueCustomRoomIndexSync(),
     });
@@ -566,8 +565,7 @@ export class RoomDurableObject
         exec: (sql, ...args) => this.ctx.storage.sql.exec(sql, ...args),
         synchronizeAlarm: () => this.persistence.synchronizeAlarm(),
         readSnapshot: () => this.persistence.readSnapshot(),
-        broadcastRoomSnapshot: (snapshot) =>
-          this.broadcastRoomSnapshot(snapshot),
+        commitChange: (change) => this.commitChange(change),
         enqueueCustomRoomIndexSync: () =>
           this.indexSync.enqueueCustomRoomIndexSync(),
       },
@@ -764,10 +762,19 @@ export class RoomDurableObject
     }
   }
 
-  private broadcastRoomSnapshot(snapshot: RoomSnapshot): void {
-    const event = createRoomSnapshotEvent(snapshot);
-    this.persistence.recordRoomEvent(event);
-    this.broadcastProtocolMessage(event);
+  private commitChange<T>(
+    change: (record: (snapshot: RoomSnapshot) => void) => T,
+  ): T {
+    const events: ServerEventEnvelope[] = [];
+    const result = this.ctx.storage.transactionSync(() =>
+      change((snapshot) => {
+        const event = createRoomSnapshotEvent(snapshot);
+        this.persistence.recordRoomEvent(event);
+        events.push(event);
+      }),
+    );
+    for (const event of events) this.broadcastProtocolMessage(event);
+    return result;
   }
 
   private broadcastGameMessage(

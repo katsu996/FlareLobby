@@ -46,6 +46,41 @@ describe("Room 追加の分岐", () => {
     ).toBe("ROOM_FINISHED");
   });
 
+  it("処理済みコマンドの保存失敗時は状態・退出・履歴をまとめて戻す", async () => {
+    const { stub } = await initializeRoom();
+    const gatewayPrincipal = await createGatewayPrincipal(
+      "rollback",
+      "player-host",
+    );
+    const options = {
+      gatewayPrincipal,
+      participantId: "participant-host",
+      requestId: "rollback",
+    };
+    await runInDurableObject(stub, async (room: RoomDurableObject, state) => {
+      const before = await room.getSnapshot();
+      const history = () =>
+        state.storage.sql
+          .exec("SELECT revision FROM flarelobby_room_events")
+          .toArray();
+      const events = history();
+      state.storage.sql.exec(
+        `CREATE TRIGGER fail_command BEFORE INSERT ON flarelobby_processed_commands BEGIN SELECT RAISE(ABORT, 'command failed'); END;`,
+      );
+      await expect(
+        room.setReady({ ...options, ready: true }),
+      ).rejects.toThrow();
+      expect(await room.getSnapshot()).toEqual(before);
+      await expect(room.leave(options)).rejects.toThrow();
+      expect(await room.getSnapshot()).toEqual(before);
+      expect(history()).toEqual(events);
+      state.storage.sql.exec("DROP TRIGGER fail_command");
+      const changed = await room.setReady({ ...options, ready: true });
+      expect(await room.setReady({ ...options, ready: true })).toEqual(changed);
+      expect(history()).toHaveLength(events.length + 1);
+    });
+  });
+
   it("保持期限のオーバーフローで終了と退出を拒否する", async () => {
     const huge = Number.MAX_SAFE_INTEGER;
     const { stub } = await initializeRoom({
