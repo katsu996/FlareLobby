@@ -44,6 +44,6 @@
     "test:unit": "vitest run --passWithNoTests"
   },
   "devDependencies": {
-    "@vitest/coverage-v8": "4.1.10"
+    "@vitest/coverage-v8": "4.1.12"
   }
 }
