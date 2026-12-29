@@ -10,7 +10,6 @@ import type {
   MatchRoom,
   MatchCandidate,
   MatchmakingPool,
-  MatchmakingTicketStatus,
   NormalizedMatchmakingSearchPolicy,
   Participant,
   Principal,
@@ -32,7 +31,6 @@ import type {
   MatchmakingAttributeObject,
   MatchmakingMatchRoomRecord,
   MatchmakingMatchResult,
-  MatchmakingTicketRecord,
   MatchmakingTicketCreationOptions,
   MatchmakingTicketMember,
   MatchmakingTicketCancellationOptions,
@@ -418,26 +416,6 @@ export function createMatchRoomInitialization(
   };
 }
 
-export function parseStoredRoomInitialization(
-  value: string,
-): RoomInitializationOptions {
-  try {
-    const parsed: unknown = JSON.parse(value);
-
-    if (!isRecord(parsed) || !isRecord(parsed["room"])) {
-      throw new FlareLobbyError("CONNECTION_FAILED");
-    }
-
-    return parsed as unknown as RoomInitializationOptions;
-  } catch (error) {
-    if (error instanceof FlareLobbyError) {
-      throw error;
-    }
-
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-}
-
 export function normalizeMatchIntentIdentifier(
   value: string | { readonly matchId?: string; readonly candidateId?: string },
 ): { readonly kind: "match" | "candidate"; readonly value: string } {
@@ -471,36 +449,6 @@ export function normalizePositiveSafeInteger(
   }
 
   return value;
-}
-
-export function getMatchSettlementErrorCode(
-  error: unknown,
-): FlareLobbyErrorCode {
-  return error instanceof FlareLobbyError ? error.code : "CONNECTION_FAILED";
-}
-
-export function isRetryableMatchSettlementError(
-  code: FlareLobbyErrorCode,
-): boolean {
-  return ![
-    "INVALID_PAYLOAD",
-    "INVALID_MESSAGE",
-    "UNAUTHENTICATED",
-    "FORBIDDEN",
-    "ROOM_FULL",
-    "ROOM_FINISHED",
-    "CANCELLED",
-    "UNSUPPORTED_PROTOCOL_VERSION",
-    "UNKNOWN_EVENT",
-  ].includes(code);
-}
-
-export function getMatchSettlementRetryDelay(attemptCount: number): number {
-  const exponent = Math.max(0, Math.min(attemptCount - 1, 6));
-  return Math.min(
-    DEFAULT_MATCHMAKING_MATCH_RETRY_DELAY_MS * 2 ** exponent,
-    DEFAULT_MATCHMAKING_MATCH_MAX_RETRY_DELAY_MS,
-  );
 }
 
 export function normalizeCreation(
@@ -541,16 +489,7 @@ export function normalizeCreation(
     principal.playerId,
     pool.poolId,
   );
-  const region =
-    options["region"] === undefined
-      ? pool.region
-      : normalizeNonEmptyString(options["region"]);
-
-  if (region !== pool.region) {
-    throw new FlareLobbyError("CONFLICT", {
-      message: "チケットのリージョンが Match Pool と一致しません。",
-    });
-  }
+  const region = normalizeTicketRegion(options["region"], pool.region);
 
   const inputMethod = normalizeInputMethod(
     options["inputMethod"],
@@ -771,7 +710,19 @@ function normalizeRating(
   return ratingValue;
 }
 
-function normalizeInputMethod(
+export function normalizeTicketRegion(
+  value: unknown,
+  poolRegion: string,
+): string {
+  if (value !== undefined && normalizeNonEmptyString(value) !== poolRegion) {
+    throw new FlareLobbyError("CONFLICT", {
+      message: "チケットのリージョンが Match Pool と一致しません。",
+    });
+  }
+  return poolRegion;
+}
+
+export function normalizeInputMethod(
   inputMethod: unknown,
   inputMode: unknown,
 ): string {
@@ -795,7 +746,7 @@ function normalizeInputMethod(
   return normalized;
 }
 
-function normalizeExpiresAt(
+export function normalizeExpiresAt(
   expiresAt: unknown,
   ttlMs: unknown,
   now: number,
@@ -860,12 +811,7 @@ export function normalizeEventQuery(
   };
 }
 
-function normalizeRequestId(value: unknown): string {
-  if (!isNonEmptyString(value) || value.length > 1_024) {
-    throw new FlareLobbyError("INVALID_PAYLOAD");
-  }
-  return value;
-}
+export const normalizeRequestId = normalizeNonEmptyString;
 
 export function normalizeTicketId(value: unknown): string {
   if (!isNonEmptyString(value) || value.length > 256) {
@@ -881,7 +827,7 @@ function normalizeNonEmptyString(value: unknown): string {
   return value;
 }
 
-function normalizeJsonObject(value: unknown): JsonObject {
+export function normalizeJsonObject(value: unknown): JsonObject {
   if (!isJsonObject(value)) {
     throw new FlareLobbyError("INVALID_PAYLOAD");
   }
@@ -902,124 +848,6 @@ export function parseJsonObject(value: string): JsonObject {
   try {
     const parsed: unknown = JSON.parse(value);
     return normalizeJsonObject(parsed);
-  } catch (error) {
-    if (error instanceof FlareLobbyError) {
-      throw error;
-    }
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-}
-
-export function parseStoredTicketResult(
-  value: string,
-): MatchmakingTicketRecord {
-  try {
-    const parsed: unknown = JSON.parse(value);
-
-    if (
-      !isRecord(parsed) ||
-      !isNonEmptyString(parsed["id"]) ||
-      !isMatchmakingTicketStatus(parsed["status"]) ||
-      !isRecord(parsed["pool"]) ||
-      !isRecord(parsed["player"]) ||
-      !isNonEmptyString(parsed["player"]["id"])
-    ) {
-      throw new FlareLobbyError("CONNECTION_FAILED");
-    }
-
-    return deepFreeze(parsed as unknown as MatchmakingTicketRecord);
-  } catch (error) {
-    if (error instanceof FlareLobbyError) {
-      throw error;
-    }
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-}
-
-export function parseCandidate(value: string): MatchCandidate {
-  try {
-    const parsed: unknown = JSON.parse(value);
-
-    if (!isRecord(parsed)) {
-      throw new FlareLobbyError("CONNECTION_FAILED");
-    }
-
-    const pool = normalizePool(parsed["pool"]);
-    const ticketIds = parsed["ticketIds"];
-
-    if (
-      !isNonEmptyString(parsed["id"]) ||
-      !Array.isArray(ticketIds) ||
-      ticketIds.length !== 2 ||
-      !ticketIds.every(isNonEmptyString) ||
-      !isTimestamp(parsed["createdAt"])
-    ) {
-      throw new FlareLobbyError("CONNECTION_FAILED");
-    }
-
-    const firstTicketId = ticketIds[0];
-    const secondTicketId = ticketIds[1];
-
-    if (!isNonEmptyString(firstTicketId) || !isNonEmptyString(secondTicketId)) {
-      throw new FlareLobbyError("CONNECTION_FAILED");
-    }
-
-    return deepFreeze({
-      id: parsed["id"],
-      pool,
-      ticketIds: [firstTicketId, secondTicketId] as const,
-      createdAt: parsed["createdAt"],
-    });
-  } catch (error) {
-    if (error instanceof FlareLobbyError) {
-      throw error;
-    }
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-}
-
-export function parseMatchResult(value: string): MatchmakingMatchResult {
-  try {
-    const parsed: unknown = JSON.parse(value);
-
-    if (!isRecord(parsed)) {
-      throw new FlareLobbyError("CONNECTION_FAILED");
-    }
-
-    const candidate = parseCandidate(JSON.stringify(parsed["candidate"]));
-    const roomValue = parsed["room"];
-
-    if (
-      !isNonEmptyString(parsed["matchId"]) ||
-      !isRecord(roomValue) ||
-      roomValue["kind"] !== "match" ||
-      !isNonEmptyString(roomValue["id"]) ||
-      !isNonEmptyString(roomValue["matchId"]) ||
-      !isTimestamp(parsed["createdAt"])
-    ) {
-      throw new FlareLobbyError("CONNECTION_FAILED");
-    }
-
-    const roomPool = normalizePool(roomValue["pool"]);
-    const room = {
-      id: roomValue["id"],
-      kind: "match" as const,
-      matchId: roomValue["matchId"],
-      pool: roomPool,
-      settings: toMatchmakingAttributeObject(
-        normalizeJsonObject(roomValue["settings"]),
-      ),
-      metadata: toMatchmakingAttributeObject(
-        normalizeJsonObject(roomValue["metadata"]),
-      ),
-    };
-
-    return deepFreeze({
-      matchId: parsed["matchId"],
-      candidate,
-      room,
-      createdAt: parsed["createdAt"],
-    });
   } catch (error) {
     if (error instanceof FlareLobbyError) {
       throw error;
@@ -1055,20 +883,7 @@ export function isGatewayPrincipalEnvelope(
   return isRecord(value) && isNonEmptyString(value["token"]);
 }
 
-function isMatchmakingTicketStatus(
-  value: unknown,
-): value is MatchmakingTicketStatus {
-  return (
-    value === "creating" ||
-    value === "waiting" ||
-    value === "reserved" ||
-    value === "matched" ||
-    value === "cancelled" ||
-    value === "expired"
-  );
-}
-
-function isTimestamp(value: unknown): value is Timestamp {
+export function isTimestamp(value: unknown): value is Timestamp {
   return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
 

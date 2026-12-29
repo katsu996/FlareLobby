@@ -201,6 +201,11 @@ export interface RoomCloseOptions extends RoomHostOperationOptions {
 /** Room の参加者操作が成功したときに返す最新スナップショットです。 */
 export type RoomOperationResult = RoomSnapshot;
 
+/** 変更と履歴を同時に保存し、確定した Snapshot だけを順に配信する。 */
+export type CommitRoomChange = <T>(
+  change: (record: (snapshot: RoomSnapshot) => void) => T,
+) => T;
+
 /** 後続実装が利用しやすい説明的な別名です。 */
 export type RoomJoinOptions = RoomParticipantJoinOptions;
 export type RoomJoinResult = RoomParticipantJoinResult;

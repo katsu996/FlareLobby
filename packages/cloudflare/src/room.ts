@@ -159,8 +159,7 @@ export class RoomDurableObject
       env,
       this.persistence,
       this.indexSync,
-      (message) => this.broadcastProtocolMessage(message),
-      (snapshot) => this.broadcastRoomSnapshot(snapshot),
+      (change) => this.commitChange(change),
     );
     this.operations = new RoomOperations({
       persistence: this.persistence,
@@ -169,7 +168,7 @@ export class RoomDurableObject
         this.authenticateParticipant(options),
       authenticateHost: (options) =>
         authenticateHost(this.auth, readRoomRow, readParticipantById, options),
-      broadcastRoomSnapshot: (snapshot) => this.broadcastRoomSnapshot(snapshot),
+      commitChange: (change) => this.commitChange(change),
       enqueueCustomRoomIndexSync: () =>
         this.indexSync.enqueueCustomRoomIndexSync(),
     });
@@ -566,8 +565,7 @@ export class RoomDurableObject
         exec: (sql, ...args) => this.ctx.storage.sql.exec(sql, ...args),
         synchronizeAlarm: () => this.persistence.synchronizeAlarm(),
         readSnapshot: () => this.persistence.readSnapshot(),
-        broadcastRoomSnapshot: (snapshot) =>
-          this.broadcastRoomSnapshot(snapshot),
+        commitChange: (change) => this.commitChange(change),
         enqueueCustomRoomIndexSync: () =>
           this.indexSync.enqueueCustomRoomIndexSync(),
       },
@@ -632,7 +630,8 @@ export class RoomDurableObject
   ): Promise<RoomProcessedCommand | null> {
     return this.persistence.getProcessedCommand(requestId);
   }
-  /** 内部メソッド: テスト用の直接呼び出し（内部結合状態で参加処理） */
+
+  /** @deprecated 参加処理は行いません。状態の参照には getSnapshot() を使用してください。 */
   public async internalJoinParticipant(
     _room: RoomRow,
     _participant: ParticipantRow,
@@ -644,7 +643,7 @@ export class RoomDurableObject
     return this.persistence.readRequiredSnapshot();
   }
 
-  /** 内部メソッド: テスト用の直接呼び出し（内部結合状態で退出処理） */
+  /** @deprecated leave() の戻り値の snapshot を使用してください。 */
   public async internalLeaveParticipant(
     _room: RoomRow,
     _participantId: string,
@@ -764,10 +763,19 @@ export class RoomDurableObject
     }
   }
 
-  private broadcastRoomSnapshot(snapshot: RoomSnapshot): void {
-    const event = createRoomSnapshotEvent(snapshot);
-    this.persistence.recordRoomEvent(event);
-    this.broadcastProtocolMessage(event);
+  private commitChange<T>(
+    change: (record: (snapshot: RoomSnapshot) => void) => T,
+  ): T {
+    const events: ServerEventEnvelope[] = [];
+    const result = this.ctx.storage.transactionSync(() =>
+      change((snapshot) => {
+        const event = createRoomSnapshotEvent(snapshot);
+        this.persistence.recordRoomEvent(event);
+        events.push(event);
+      }),
+    );
+    for (const event of events) this.broadcastProtocolMessage(event);
+    return result;
   }
 
   private broadcastGameMessage(

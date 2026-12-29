@@ -1,3 +1,4 @@
+import { parseStoredTicketResult } from "./MatchRecords.js";
 import { averageMemberRating, FlareLobbyError } from "@flarelobby/core";
 import {
   createObservabilityContext,
@@ -21,7 +22,6 @@ import {
   normalizeCreation,
   normalizeCancellation,
   normalizeTicketId,
-  parseStoredTicketResult,
   isRecord,
   isNonEmptyString,
   normalizeNow,
@@ -217,7 +217,7 @@ export class TicketQueue {
         message: "チケットの人数は Pool の teamSize と一致する必要があります。",
       });
     }
-    return this.ctx.storage.transactionSync(() => {
+    return this.store.commit((events) => {
       try {
         if (party !== null) {
           if (
@@ -293,6 +293,7 @@ export class TicketQueue {
       }
       const progress = this.store.readProgress();
       this.store.appendTicketEvent(
+        events,
         ticketId,
         "creating",
         normalized.createdAtMs,
@@ -308,6 +309,7 @@ export class TicketQueue {
       );
       progress.waitingCount++;
       this.store.appendTicketEvent(
+        events,
         ticketId,
         "waiting",
         normalized.createdAtMs,
@@ -317,7 +319,7 @@ export class TicketQueue {
       // チケット追加時は待機中の全体から決定論的な候補を探索します。
       // この処理は await を挟まず SQLite 状態変更まで完了するため、候補の
       // 重複確保が同じ Durable Object の入力ゲート内で起こりません。
-      this.search.searchAndReserveCandidatesAt(Date.now());
+      this.search.searchCandidatesAt(Date.now(), events);
       const created = this.store.readTicket(ticketId);
 
       if (created === null) {
@@ -381,44 +383,48 @@ export class TicketQueue {
       throw new FlareLobbyError("FORBIDDEN");
     }
 
-    let ticket: MatchmakingTicketRecord;
-    let cancelledNow = false;
+    const cancelledNow = row.status === "creating" || row.status === "waiting";
+    const ticket = this.store.commit((events) => {
+      let result: MatchmakingTicketRecord;
 
-    if (row.status === "cancelled" || row.status === "expired") {
-      ticket = this.store.toTicket(row);
-    } else if (row.status === "creating" || row.status === "waiting") {
-      const cancelledAtMs = Date.now();
-      const cancelledAt = new Date(cancelledAtMs).toISOString();
-      this.ctx.storage.sql.exec(
-        `UPDATE flarelobby_matchmaking_tickets
+      if (row.status === "cancelled" || row.status === "expired") {
+        result = this.store.toTicket(row);
+      } else if (cancelledNow) {
+        const cancelledAtMs = Date.now();
+        const cancelledAt = new Date(cancelledAtMs).toISOString();
+        this.ctx.storage.sql.exec(
+          `UPDATE flarelobby_matchmaking_tickets
          SET status = 'cancelled', cancelled_at = ?
          WHERE ticket_id = ? AND status IN ('creating', 'waiting')`,
-        cancelledAt,
-        normalized.ticketId,
-      );
-      ticket = this.store.appendTicketEvent(
-        normalized.ticketId,
-        "cancelled",
-        cancelledAtMs,
-      ).ticket;
-      cancelledNow = true;
-    } else {
-      throw new FlareLobbyError("CONFLICT", {
-        message: "候補確保後または成立後のチケットはキャンセルできません。",
-      });
-    }
+          cancelledAt,
+          normalized.ticketId,
+        );
+        result = this.store.appendTicketEvent(
+          events,
+          normalized.ticketId,
+          "cancelled",
+          cancelledAtMs,
+        ).ticket;
+        this.store.releaseTicketQueues([row]);
+      } else {
+        throw new FlareLobbyError("CONFLICT", {
+          message: "候補確保後または成立後のチケットはキャンセルできません。",
+        });
+      }
 
-    if (normalized.requestId !== null) {
-      this.store.recordProcessedCommand({
-        requestId: normalized.requestId,
-        command: "matchmaking.cancel",
-        playerId: principal.playerId,
-        payloadJson: normalized.requestPayloadJson,
-        resultJson: JSON.stringify(ticket),
-        createdAt: Date.now(),
-      });
-    }
-    if (cancelledNow) await this.store.releaseTicketQueues([row]);
+      if (normalized.requestId !== null) {
+        this.store.recordProcessedCommand({
+          requestId: normalized.requestId,
+          command: "matchmaking.cancel",
+          playerId: principal.playerId,
+          payloadJson: normalized.requestPayloadJson,
+          resultJson: JSON.stringify(result),
+          createdAt: Date.now(),
+        });
+      }
+      return result;
+    });
+    if (cancelledNow) await this.store.flushPartyReleases([row]);
     await this.search.synchronizeAlarm(cancelledNow);
 
     if (cancelledNow) {
@@ -515,27 +521,31 @@ export class TicketQueue {
     const expired: MatchmakingTicketRecord[] = [];
     const progress = this.store.readProgress();
     const expiredAt = new Date(normalizedNow).toISOString();
-    for (const row of due) {
-      this.ctx.storage.sql.exec(
-        `UPDATE flarelobby_matchmaking_tickets
+    this.store.commit((events) => {
+      for (const row of due) {
+        this.ctx.storage.sql.exec(
+          `UPDATE flarelobby_matchmaking_tickets
          SET status = 'expired', expired_at = ?
          WHERE ticket_id = ? AND status IN ('creating', 'waiting')`,
-        expiredAt,
-        row.ticketId,
-      );
-      progress.activeCount--;
-      if (row.status === "waiting") progress.waitingCount--;
-      expired.push(
-        this.store.appendTicketEvent(
+          expiredAt,
           row.ticketId,
-          "expired",
-          normalizedNow,
-          progress,
-        ).ticket,
-      );
-    }
+        );
+        progress.activeCount--;
+        if (row.status === "waiting") progress.waitingCount--;
+        expired.push(
+          this.store.appendTicketEvent(
+            events,
+            row.ticketId,
+            "expired",
+            normalizedNow,
+            progress,
+          ).ticket,
+        );
+      }
 
-    await this.store.releaseTicketQueues(due);
+      this.store.releaseTicketQueues(due);
+    });
+    await this.store.flushPartyReleases(due);
     return expired;
   }
 

@@ -1,4 +1,9 @@
 import {
+  parseStoredTicketResult,
+  parseCandidate,
+  parseMatchResult,
+} from "./MatchRecords.js";
+import {
   FlareLobbyError,
   PROTOCOL_VERSION,
   getMatchmakingSearchWidth,
@@ -33,9 +38,6 @@ import {
   createMatchRoomInitialization,
   toMatchmakingAttributeObject,
   parseJsonObject,
-  parseStoredTicketResult,
-  parseCandidate,
-  parseMatchResult,
   isGatewayPrincipalEnvelope,
   deepFreeze,
 } from "./MatchInput.js";
@@ -123,8 +125,8 @@ export class TicketPersistence {
     }
   }
 
-  /** Party への解除通知が失敗してもチケット遷移は妨げません。 */
-  public async releaseTicketQueues(rows: readonly TicketRow[]): Promise<void> {
+  /** 終端への変更と同時に、所有権の解除と他 DO への通知予約を保存する。 */
+  public releaseTicketQueues(rows: readonly TicketRow[]): void {
     for (const row of rows) {
       if (row.partyId !== null) this.scheduleRelease(row.ticketId, row.partyId);
       this.ctx.storage.sql.exec(
@@ -133,7 +135,9 @@ export class TicketPersistence {
         row.ticketId,
       );
     }
+  }
 
+  public async flushPartyReleases(rows: readonly TicketRow[]): Promise<void> {
     if (!rows.some((row) => row.partyId !== null)) return;
     // RPC の途中で停止しても、確定済みチケットの凍結解除を再開する。
     const retryAt = this.ctx.storage.sql
@@ -467,7 +471,16 @@ export class TicketPersistence {
     };
   }
 
+  /** 予約や再送記録が失敗したときに、未確定の進捗を購読者へ流さない。 */
+  public commit<T>(change: (events: MatchmakingTicketEvent[]) => T): T {
+    const events: MatchmakingTicketEvent[] = [];
+    const result = this.ctx.storage.transactionSync(() => change(events));
+    for (const event of events) this.notifyTicketEvent(event);
+    return result;
+  }
+
   public appendTicketEvent(
+    events: MatchmakingTicketEvent[],
     ticketId: string,
     type: MatchmakingTicketStatus,
     occurredAtMs: number,
@@ -524,7 +537,7 @@ export class TicketPersistence {
       occurredAt,
     });
 
-    this.notifyTicketEvent(event);
+    events.push(event);
     return event;
   }
 

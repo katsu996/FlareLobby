@@ -387,8 +387,14 @@ export function selectMatchCandidates(
     options.maxMatches === undefined
       ? policy.maxMatchesPerSearch
       : normalizePositiveSafeInteger(options.maxMatches, "maxMatches");
-  const orderedTickets = tickets
-    .map(normalizeSearchTicket)
+  const normalizedTickets = tickets.map(normalizeSearchTicket);
+  if (
+    new Set(normalizedTickets.map(({ id }) => id)).size !==
+    normalizedTickets.length
+  ) {
+    throw new TypeError("候補探索のチケット ID が重複しています。");
+  }
+  const orderedTickets = normalizedTickets
     .sort(compareSearchTickets)
     .slice(0, policy.maxTicketsPerSearch);
   const selected: MatchmakingCandidateEvaluation[] = [];

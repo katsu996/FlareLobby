@@ -52,14 +52,16 @@ function createDeps(
     setHost: vi.fn(),
     removeParticipant: vi.fn(),
     synchronizeAlarm: vi.fn(async () => undefined),
-    broadcastRoomSnapshot: vi.fn((value: RoomSnapshot) => {
-      calls.broadcast.push([value]);
-    }),
+    commitChange: <T>(
+      change: (record: (snapshot: RoomSnapshot) => void) => T,
+    ) => {
+      const snapshots: RoomSnapshot[] = [];
+      const value = change((snapshot) => snapshots.push(snapshot));
+      for (const snapshot of snapshots) calls.broadcast.push([snapshot]);
+      return value;
+    },
     restoreOperationResult: () => null,
-    storeOperationResult: vi.fn(
-      async (_request: unknown, _command: string, result: RoomSnapshot) =>
-        result,
-    ),
+    writeProcessedCommand: vi.fn(),
     enqueueCustomRoomIndexSync: vi.fn(async () => undefined),
     ...overrides,
     calls,
@@ -327,6 +329,7 @@ describe("RoomOperations モジュール", () => {
     });
     expect(result.revision).toBe(2);
     expect(deps.calls.exec).toHaveLength(2);
+    expect(deps.calls.broadcast).toHaveLength(2);
   });
 
   it("close が終了済みと保持期限オーバーフローを拒否する", async () => {

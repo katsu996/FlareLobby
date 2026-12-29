@@ -20,7 +20,13 @@ import {
   registerTeamMatchResult,
 } from "./rating.js";
 import type { MatchResultRegistrationInput } from "./rating.js";
-import { createMatchmakingPoolKey } from "./match-pool/MatchInput.js";
+import {
+  createMatchmakingPoolKey,
+  normalizeRequestId,
+  normalizeTicketRegion,
+  normalizeInputMethod,
+  normalizeExpiresAt,
+} from "./match-pool/MatchInput.js";
 import {
   authorizeGatewayOperation,
   createErrorResponse,
@@ -117,16 +123,8 @@ export async function handleMatchmakingRequest<
       return createErrorResponse(new FlareLobbyError("CONFLICT"));
     }
 
-    const pool: MatchmakingPool =
-      route.action === "create" || route.action === "result"
-        ? await initializeMatchPool(
-            env,
-            poolConfiguration,
-            authenticatedRequest.observability,
-          )
-        : poolConfiguration;
     const poolStub = env.FLARE_LOBBY_MATCH_POOLS.getByName(
-      createMatchmakingPoolKey(pool),
+      createMatchmakingPoolKey(poolConfiguration),
     ) as unknown as MatchPoolGatewayStub;
 
     if (route.action === "rating") {
@@ -136,7 +134,7 @@ export async function handleMatchmakingRequest<
 
       const rating = await getStoredRating(
         env.FLARE_LOBBY_DB,
-        pool,
+        poolConfiguration,
         authenticatedRequest.principal.playerId,
         poolConfiguration.rating,
       );
@@ -154,7 +152,6 @@ export async function handleMatchmakingRequest<
         configuration,
         authenticatedRequest,
         poolConfiguration,
-        pool,
         poolStub,
         route.matchId,
       );
@@ -170,7 +167,6 @@ export async function handleMatchmakingRequest<
         configuration,
         authenticatedRequest,
         poolStub,
-        pool,
         poolConfiguration,
       );
     }
@@ -277,17 +273,12 @@ export async function upgradeMatchmakingTicketWebSocket<
   }
 
   try {
-    const pool = await initializeMatchPool(
-      env,
-      poolConfiguration,
-      authenticatedRequest.value.observability,
-    );
     const poolStub = env.FLARE_LOBBY_MATCH_POOLS.getByName(
-      createMatchmakingPoolKey(pool),
+      createMatchmakingPoolKey(poolConfiguration),
     ) as unknown as MatchPoolGatewayStub;
     const ticket = await poolStub.getTicket(route.ticketId);
 
-    if (ticket === null) {
+    if (ticket === null || ticket.pool.id !== route.poolId) {
       return createErrorResponse(new FlareLobbyError("CONFLICT"));
     }
     if (!canReadTicket(ticket, authenticatedRequest.value.principal)) {
@@ -306,7 +297,6 @@ async function createTicket<TApp extends AnyFlareLobbyApp>(
   configuration: FlareLobbyConfiguration<TApp>,
   authenticatedRequest: AuthenticatedGatewayRequest,
   poolStub: MatchPoolGatewayStub,
-  pool: MatchmakingPool,
   poolConfiguration: MatchmakingPoolConfiguration,
 ): Promise<Response> {
   const body = await readValidatedJsonBody(
@@ -318,24 +308,31 @@ async function createTicket<TApp extends AnyFlareLobbyApp>(
     return createErrorResponse(body.error);
   }
 
-  const requestId = readRequestId(request, body.value);
-  if (requestId === null) {
-    return createErrorResponse(new FlareLobbyError("INVALID_PAYLOAD"));
-  }
+  const requestId = normalizeRequestId(readRequestId(request, body.value));
 
   const requestedPool = body.value["pool"];
-  if (requestedPool !== undefined && !samePoolValue(requestedPool, pool)) {
+  if (
+    requestedPool !== undefined &&
+    !samePoolValue(requestedPool, poolConfiguration)
+  ) {
     return createErrorResponse(new FlareLobbyError("CONFLICT"));
   }
 
-  const region = readOptionalString(body.value["region"]);
-  const inputMethod = readOptionalString(body.value["inputMethod"]);
-  const inputMode = readOptionalString(body.value["inputMode"]);
+  const region = normalizeTicketRegion(
+    body.value["region"],
+    poolConfiguration.region,
+  );
+  const inputMethod = normalizeInputMethod(
+    readOptionalString(body.value["inputMethod"]),
+    readOptionalString(body.value["inputMode"]),
+  );
   const searchAttributes = readOptionalJsonObject(
     body.value["searchAttributes"],
   );
   const expiresAt = readOptionalExpiry(body.value["expiresAt"]);
   const ttlMs = readOptionalNumber(body.value["ttlMs"]);
+  // 相対期限の再送判定には元の ttlMs を使い、確定時刻は DO で計算する。
+  normalizeExpiresAt(expiresAt, ttlMs, Date.now());
   // 旧 SDK の指定は形式だけ検証し、検索レートにはサーバーの値だけを使う。
   const suppliedRating = body.value["rating"];
   if (
@@ -362,7 +359,13 @@ async function createTicket<TApp extends AnyFlareLobbyApp>(
     ) {
       return createErrorResponse(new FlareLobbyError("FORBIDDEN"));
     }
-  } else {
+  }
+  const pool = await initializeMatchPool(
+    poolStub,
+    poolConfiguration,
+    authenticatedRequest.observability,
+  );
+  if (requestedPartyId === undefined) {
     rating = (
       await getStoredRating(
         env.FLARE_LOBBY_DB,
@@ -377,9 +380,8 @@ async function createTicket<TApp extends AnyFlareLobbyApp>(
     requestId,
     rating: Math.round(rating),
     ratingConfiguration: poolConfiguration.rating ?? {},
-    ...(region === undefined ? {} : { region }),
-    ...(inputMethod === undefined ? {} : { inputMethod }),
-    ...(inputMode === undefined ? {} : { inputMode }),
+    region,
+    inputMethod,
     ...(searchAttributes === undefined ? {} : { searchAttributes }),
     ...(expiresAt === undefined ? {} : { expiresAt }),
     ...(ttlMs === undefined ? {} : { ttlMs }),
@@ -438,7 +440,6 @@ async function registerGatewayMatchResult<TApp extends AnyFlareLobbyApp>(
   configuration: FlareLobbyConfiguration<TApp>,
   authenticatedRequest: AuthenticatedGatewayRequest,
   poolConfiguration: MatchmakingPoolConfiguration,
-  pool: MatchmakingPool,
   poolStub: MatchPoolGatewayStub,
   matchId: string,
 ): Promise<Response> {
@@ -463,6 +464,11 @@ async function registerGatewayMatchResult<TApp extends AnyFlareLobbyApp>(
   }
 
   const input = readMatchResultInput(body.value, matchId);
+  const pool = await initializeMatchPool(
+    poolStub,
+    poolConfiguration,
+    authenticatedRequest.observability,
+  );
   const observability = withObservabilityRequestId(
     authenticatedRequest.observability ?? readObservabilityContext(request),
     input.resultId,
@@ -599,13 +605,10 @@ async function createMatchRoomConnection(
 }
 
 async function initializeMatchPool(
-  env: FlareLobbyBindings,
+  stub: MatchPoolGatewayStub,
   configuration: MatchmakingPoolConfiguration,
   observability?: FlareLobbyObservabilityContext,
 ): Promise<MatchmakingPool> {
-  const stub = env.FLARE_LOBBY_MATCH_POOLS.getByName(
-    createMatchmakingPoolKey(configuration),
-  ) as unknown as MatchPoolGatewayStub;
   return stub.initialize({
     pool: configuration,
     ...(configuration.searchPolicy === undefined

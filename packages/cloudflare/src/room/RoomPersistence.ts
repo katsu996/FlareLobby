@@ -5,6 +5,8 @@ import type {
   JsonValue,
   MatchRoom,
   RoomSnapshot,
+  RoomState,
+  RoomStatus,
   ProtocolMessage,
   ServerEventEnvelope,
   Timestamp,
@@ -34,7 +36,6 @@ import {
 import {
   normalizeScheduledOperation,
   normalizeProcessedCommand,
-  createRoomState,
   parseJsonObject,
   parseMatchmakingPool,
   parseJsonValue,
@@ -554,25 +555,6 @@ export class RoomPersistence {
     return parseRoomSnapshotResult(existing.value.result);
   }
 
-  public async storeOperationResult(
-    request: NormalizedOperationRequest,
-    command: string,
-    snapshot: RoomSnapshot,
-  ): Promise<RoomSnapshot> {
-    if (request.requestId !== null) {
-      const stored = await this.recordProcessedCommand({
-        requestId: request.requestId,
-        command,
-        payload: request.payload,
-        result: snapshot as unknown as JsonValue,
-      });
-
-      return parseRoomSnapshotResult(stored.result);
-    }
-
-    return snapshot;
-  }
-
   public teamExists(teamId: string): boolean {
     return (
       this.deps.storage.sql
@@ -931,4 +913,27 @@ function parseRoomSnapshotResult(value: JsonValue): RoomSnapshot {
   }
 
   return value as unknown as RoomSnapshot;
+}
+
+function createRoomState(
+  status: RoomStatus,
+  startedAt: string | null,
+): RoomState {
+  if (status === "waiting") {
+    return Object.freeze({ status: "waiting" });
+  }
+
+  if (startedAt === null) {
+    throw new FlareLobbyError("CONNECTION_FAILED");
+  }
+
+  if (status === "preparing") {
+    return Object.freeze({ status, preparationStartedAt: startedAt });
+  }
+
+  if (status === "in_progress") {
+    return Object.freeze({ status, startedAt });
+  }
+
+  return Object.freeze({ status, finishedAt: startedAt });
 }

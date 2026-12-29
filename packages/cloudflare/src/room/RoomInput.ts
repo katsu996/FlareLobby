@@ -9,12 +9,9 @@ import type {
   JsonValue,
   MatchmakingPool,
   Participant,
-  RoomState,
-  RoomStatus,
   Team,
   Timestamp,
 } from "@flarelobby/core";
-import type { CustomRoomIndexRecord } from "../custom-room-index.js";
 import {
   DEFAULT_DISCONNECT_GRACE_PERIOD_MS,
   DEFAULT_EVENT_HISTORY_LIMIT,
@@ -23,7 +20,6 @@ import {
   DEFAULT_RESUME_TOKEN_TTL_MS,
 } from "../room-constants.js";
 import type {
-  RoomJoinMethod,
   RoomParticipantRole,
   RoomInitializationOptions,
   RoomParticipantJoinOptions,
@@ -52,7 +48,6 @@ import {
   ROOM_INDEX_UPSERT_OPERATION_KIND,
   ROOM_INDEX_DELETE_OPERATION_KIND,
 } from "./RoomConstants.js";
-import { isRoomStatus } from "./RoomStateMachine.js";
 
 export async function normalizeInitialization(
   options: RoomInitializationOptions,
@@ -881,29 +876,6 @@ export function normalizeTeams(
   });
 }
 
-export function createRoomState(
-  status: RoomStatus,
-  startedAt: string | null,
-): RoomState {
-  if (status === "waiting") {
-    return Object.freeze({ status: "waiting" });
-  }
-
-  if (startedAt === null) {
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-
-  if (status === "preparing") {
-    return Object.freeze({ status, preparationStartedAt: startedAt });
-  }
-
-  if (status === "in_progress") {
-    return Object.freeze({ status, startedAt });
-  }
-
-  return Object.freeze({ status, finishedAt: startedAt });
-}
-
 export function serializeJsonObject(value: unknown): string {
   if (!isJsonObject(value)) {
     throw new FlareLobbyError("INVALID_PAYLOAD");
@@ -920,56 +892,6 @@ export function parseJsonObject(value: string): JsonObject {
   }
 
   return parsed;
-}
-
-export function parseCustomRoomIndexRecord(
-  value: JsonValue,
-): CustomRoomIndexRecord {
-  if (
-    !isJsonObject(value) ||
-    !isNonEmptyString(value["roomId"]) ||
-    !isNonEmptyString(value["name"]) ||
-    !isNullableIndexString(value["mode"]) ||
-    !isNullableIndexString(value["region"]) ||
-    !isRoomStatus(value["state"]) ||
-    !isRoomJoinMethod(value["joinMethod"]) ||
-    !isPositiveSafeInteger(value["maxPlayers"]) ||
-    !isNonNegativeSafeInteger(value["playerCount"]) ||
-    !isNonNegativeSafeInteger(value["availableSlots"]) ||
-    !isNonNegativeSafeInteger(value["maxSpectators"]) ||
-    !isNonNegativeSafeInteger(value["spectatorCount"]) ||
-    !isNonNegativeSafeInteger(value["availableSpectatorSlots"]) ||
-    typeof value["revision"] !== "number" ||
-    !Number.isSafeInteger(value["revision"]) ||
-    value["revision"] < 0 ||
-    !isSafeTimestamp(value["createdAt"]) ||
-    !isSafeTimestamp(value["updatedAt"])
-  ) {
-    throw new FlareLobbyError("CONNECTION_FAILED");
-  }
-
-  return value as CustomRoomIndexRecord;
-}
-
-export function readIndexString(value: unknown): string | null {
-  if (!isNonEmptyString(value)) {
-    return null;
-  }
-
-  const normalized = value.trim();
-  return normalized.length <= 64 ? normalized : normalized.slice(0, 64);
-}
-
-function isNullableIndexString(value: unknown): value is string | null {
-  return value === null || (isNonEmptyString(value) && value.length <= 64);
-}
-
-function isNonNegativeSafeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function isRoomJoinMethod(value: unknown): value is RoomJoinMethod {
-  return value === "public" || value === "invitation" || value === "password";
 }
 
 export function parseMatchmakingPool(value: JsonObject): MatchmakingPool {

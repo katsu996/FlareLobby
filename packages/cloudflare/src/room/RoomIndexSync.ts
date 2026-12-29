@@ -1,4 +1,6 @@
-import { FlareLobbyError } from "@flarelobby/core";
+import type { RoomJoinMethod } from "./RoomTypes.js";
+import { isRoomStatus } from "./RoomStateMachine.js";
+import { FlareLobbyError, isSafeTimestamp } from "@flarelobby/core";
 import { isJsonObject } from "../json.js";
 import type { JsonValue } from "@flarelobby/core";
 import {
@@ -15,8 +17,7 @@ import {
 } from "./RoomConstants.js";
 import {
   parseJsonObject,
-  parseCustomRoomIndexRecord,
-  readIndexString,
+  isPositiveSafeInteger,
   parseJsonValue,
   isNonEmptyString,
 } from "./RoomInput.js";
@@ -219,4 +220,52 @@ export class RoomIndexSync {
       updatedAt: Date.now(),
     };
   }
+}
+
+function parseCustomRoomIndexRecord(value: JsonValue): CustomRoomIndexRecord {
+  if (
+    !isJsonObject(value) ||
+    !isNonEmptyString(value["roomId"]) ||
+    !isNonEmptyString(value["name"]) ||
+    !isNullableIndexString(value["mode"]) ||
+    !isNullableIndexString(value["region"]) ||
+    !isRoomStatus(value["state"]) ||
+    !isRoomJoinMethod(value["joinMethod"]) ||
+    !isPositiveSafeInteger(value["maxPlayers"]) ||
+    !isNonNegativeSafeInteger(value["playerCount"]) ||
+    !isNonNegativeSafeInteger(value["availableSlots"]) ||
+    !isNonNegativeSafeInteger(value["maxSpectators"]) ||
+    !isNonNegativeSafeInteger(value["spectatorCount"]) ||
+    !isNonNegativeSafeInteger(value["availableSpectatorSlots"]) ||
+    typeof value["revision"] !== "number" ||
+    !Number.isSafeInteger(value["revision"]) ||
+    value["revision"] < 0 ||
+    !isSafeTimestamp(value["createdAt"]) ||
+    !isSafeTimestamp(value["updatedAt"])
+  ) {
+    throw new FlareLobbyError("CONNECTION_FAILED");
+  }
+
+  return value as CustomRoomIndexRecord;
+}
+
+function readIndexString(value: unknown): string | null {
+  if (!isNonEmptyString(value)) {
+    return null;
+  }
+
+  const normalized = value.trim();
+  return normalized.length <= 64 ? normalized : normalized.slice(0, 64);
+}
+
+function isNullableIndexString(value: unknown): value is string | null {
+  return value === null || (isNonEmptyString(value) && value.length <= 64);
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isRoomJoinMethod(value: unknown): value is RoomJoinMethod {
+  return value === "public" || value === "invitation" || value === "password";
 }

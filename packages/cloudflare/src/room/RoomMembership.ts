@@ -1,10 +1,5 @@
 import { FlareLobbyError, isSafeTimestamp } from "@flarelobby/core";
-import type {
-  JsonValue,
-  RoomSnapshot,
-  ProtocolMessage,
-  Timestamp,
-} from "@flarelobby/core";
+import type { JsonValue, RoomSnapshot, Timestamp } from "@flarelobby/core";
 import { issueJoinToken } from "../security.js";
 import {
   createObservabilityContext,
@@ -14,6 +9,7 @@ import {
 import { DEFAULT_DISCONNECT_GRACE_PERIOD_MS } from "../room-constants.js";
 import { roomRetentionDueAt, writeRoomState } from "./RoomStateMachine.js";
 import type {
+  CommitRoomChange,
   RoomJoinRequest,
   RoomParticipantJoinOptions,
   RoomParticipantJoinResult,
@@ -24,7 +20,6 @@ import type {
   RoomRow,
   ParticipantRow,
 } from "./RoomTypes.js";
-import { createRoomSnapshotEvent } from "./RoomProtocol.js";
 import {
   normalizeParticipantJoinOptions,
   normalizeParticipantLeaveOptions,
@@ -43,10 +38,7 @@ export class RoomMembership {
     private readonly env: Env,
     private readonly persistence: RoomPersistence,
     private readonly indexSync: RoomIndexSync,
-    private readonly broadcastProtocolMessage: (
-      message: ProtocolMessage,
-    ) => void,
-    private readonly broadcastRoomSnapshot: (snapshot: RoomSnapshot) => void,
+    private readonly commitChange: CommitRoomChange,
   ) {}
 
   public scheduleInitialConnection(
@@ -137,12 +129,12 @@ export class RoomMembership {
       if (token && !token.ok) throw token.error;
 
       // 認証情報の検証・署名中に別の要求が参加や退出を確定できる。
-      const result = this.storage.transactionSync(() => {
+      const result = this.commitChange((record) => {
         if (request) {
           const replay = this.persistence.readProcessedCommand(
             request.requestId,
           );
-          if (replay) return { value: replay.value, event: undefined };
+          if (replay) return { value: replay.value, changed: false };
         }
         const current = this.persistence.readRoomRow();
         if (current?.state === "finished")
@@ -208,13 +200,11 @@ export class RoomMembership {
                 },
               }).command
             : joined;
-        const event = member ? undefined : createRoomSnapshotEvent(snapshot);
-        if (event) this.persistence.recordRoomEvent(event);
-        return { value, event };
+        if (!member) record(snapshot);
+        return { value, changed: !member };
       });
-      if (result.event) this.broadcastProtocolMessage(result.event);
-      if (request || result.event) await this.persistence.synchronizeAlarm();
-      if (result.event) await this.indexSync.enqueueCustomRoomIndexSync();
+      if (request || result.changed) await this.persistence.synchronizeAlarm();
+      if (result.changed) await this.indexSync.enqueueCustomRoomIndexSync();
       return result.value;
     });
   }
@@ -276,25 +266,25 @@ export class RoomMembership {
       throw new FlareLobbyError("FORBIDDEN");
     }
 
-    this.applyDeparture(room, participant);
-    const snapshot = this.persistence.readRequiredSnapshot();
-
-    const result: RoomParticipantLeaveResult = {
-      participantId: participant.participantId,
-      role: participant.kind,
-      snapshot,
-    };
-
-    this.broadcastRoomSnapshot(snapshot);
-
-    if (normalized.requestId !== null) {
-      await this.persistence.recordProcessedCommand({
-        requestId: normalized.requestId,
-        command: "custom_room.leave",
-        payload: parseJsonValue(normalized.requestPayloadJson),
-        result: result as unknown as JsonValue,
-      });
-    }
+    const result = this.commitChange((record) => {
+      this.applyDeparture(room, participant);
+      const snapshot = this.persistence.readRequiredSnapshot();
+      const left = {
+        participantId: participant.participantId,
+        role: participant.kind,
+        snapshot,
+      };
+      if (normalized.requestId !== null) {
+        this.persistence.writeProcessedCommand({
+          requestId: normalized.requestId,
+          command: "custom_room.leave",
+          payload: parseJsonValue(normalized.requestPayloadJson),
+          result: left as unknown as JsonValue,
+        });
+      }
+      record(snapshot);
+      return left;
+    });
 
     await this.indexSync.enqueueCustomRoomIndexSync();
 
@@ -405,13 +395,15 @@ export class RoomMembership {
     }
 
     try {
-      this.applyDeparture(room, participant);
+      this.commitChange((record) => {
+        this.applyDeparture(room, participant);
+        record(this.persistence.readRequiredSnapshot());
+      });
     } catch (error) {
       if (error instanceof FlareLobbyError && error.code === "INVALID_PAYLOAD")
         return "noop";
       throw error;
     }
-    this.broadcastRoomSnapshot(this.persistence.readRequiredSnapshot());
     return "removed";
   }
 

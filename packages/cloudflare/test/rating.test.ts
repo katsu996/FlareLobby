@@ -414,10 +414,57 @@ describe("レーティング Gateway", () => {
       env,
       {} as ExecutionContext,
     );
+    const stub = env.FLARE_LOBBY_MATCH_POOLS.getByName(
+      createMatchmakingPoolKey(pool),
+    );
+    expect(await stub.getPool()).toBeNull();
+    const invalidMethod = await worker.fetch(
+      new Request(
+        `https://example.test/v1/matchmaking/pools/${pool.id}/tickets`,
+        { headers },
+      ) as Parameters<typeof worker.fetch>[0],
+      env,
+      {} as ExecutionContext,
+    );
+    expect(invalidMethod.status).toBe(404);
+    expect(await stub.getPool()).toBeNull();
     expect(resultResponse.status).toBe(403);
     await expect(resultResponse.json()).resolves.toMatchObject({
       code: "FORBIDDEN",
     });
+  });
+
+  it("期限や検索条件が不正なチケットでは Pool を初期化しない", async () => {
+    const pool = createPool();
+    const worker = createGatewayWorker(pool, false);
+    const stub = env.FLARE_LOBBY_MATCH_POOLS.getByName(
+      createMatchmakingPoolKey(pool),
+    );
+    for (const invalid of [
+      { ttlMs: -1 },
+      { expiresAt: "not-a-date" },
+      { region: "different-region" },
+      { inputMode: "a", inputMethod: "b" },
+      { requestId: "x".repeat(1025) },
+    ]) {
+      const response = await worker.fetch(
+        new Request(
+          `https://example.test/v1/matchmaking/pools/${pool.id}/tickets`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-test-principal": "principal-rating",
+            },
+            body: JSON.stringify({ requestId: "invalid", ...invalid }),
+          },
+        ) as Parameters<typeof worker.fetch>[0],
+        env,
+        {} as ExecutionContext,
+      );
+      expect([400, 409]).toContain(response.status);
+      expect(await stub.getPool()).toBeNull();
+    }
   });
 
   it("成立済みMatch Poolから参加者を復元して結果を適用する", async () => {

@@ -28,8 +28,8 @@ import type {
 } from "@flarelobby/core";
 
 import type { ClientWebSocketOptions } from "./client.js";
+import { createRoomHandle } from "./room-handle.js";
 import {
-  createRoomHandle,
   type PlayerRoom,
   type RoomConnectionResult,
   type RoomReconnectOptions,

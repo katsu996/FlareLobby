@@ -60,7 +60,7 @@ ID の別名は `PlayerId`、`PrincipalId`、`RoomId`、`InvitationCode`、`Part
 | `averageMemberRating(players)`                                       | 1 人以上の探索チケット構成員                     | 丸め前の平均レーティング                                                                           |
 | `getNextMatchmakingSearchAt(policy, queuedAt, now)`                  | Policy、開始時刻、現在 ms                        | 次の段階の epoch ms、最終段階後は `null`                                                           |
 | `evaluateMatchCandidate(first, second, options)`                     | 2 `MatchmakingSearchTicket`、`now` と任意 Policy | 成立可能なら `MatchmakingCandidateEvaluation`、Pool/リージョン/幅外などは `null`                   |
-| `selectMatchCandidates(tickets, options)`                            | Ticket 配列、`now`、任意上限                     | 待機順の先頭 `maxTicketsPerSearch` 件から品質順に選択。同じチケットを複数候補へ選ばない            |
+| `selectMatchCandidates(tickets, options)`                            | Ticket 配列、`now`、任意上限                     | 待機順の先頭 `maxTicketsPerSearch` 件から品質順に選択。入力のチケット ID 重複は `TypeError`        |
 | `findBestMatchCandidate(tickets, options)`                           | Ticket 配列、検索オプション                      | 最良の候補評価または `null`                                                                        |
 | `compareMatchCandidateQuality(left, right)`                          | 2 `MatchmakingCandidateQuality`                  | 品質順の比較数値                                                                                   |
 | `evaluateMatchmakingCandidate` / `findBestMatchmakingCandidate`      | 上記関数の別名                                   | 同じ引数・戻り値                                                                                   |
@@ -506,6 +506,8 @@ Room の既定値は `DEFAULT_DISCONNECT_GRACE_PERIOD_MS`、`DEFAULT_EVENT_HISTO
 `partySize` を指定するとプレイヤーが ID 順に固定人数のパーティーへグループ化され、
 パーティーごとに 1 枚のチケットが作られます。チケット結果の `playerIds` には全構成員が
 含まれ、Pool の `teamSize` を併せて指定することでパーティーキューを検証できます。
+`teamSize` と人数が異なるチケットも統計には残りますが、探索枠は消費しません。
+構成員数が `maxPartySize` を超える場合は `RangeError` になります。
 
 ## エラーコード
 

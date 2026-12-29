@@ -85,6 +85,7 @@ export function reconnectDelay(
   options: Required<RoomReconnectOptions>,
   attempt: number,
 ): number {
+  if (options.baseDelayMs === 0) return 0;
   const exponential = Math.min(
     options.maxDelayMs,
     options.baseDelayMs * 2 ** attempt,
@@ -93,7 +94,7 @@ export function reconnectDelay(
     options.jitterRatio === 0
       ? 0
       : (Math.random() * 2 - 1) * options.jitterRatio;
-  return Math.max(0, Math.round(exponential * (1 + jitter)));
+  return Math.min(options.maxDelayMs, Math.round(exponential * (1 + jitter)));
 }
 
 /** Party とチケットは最後の sequence から購読を再開する。Room の再開トークン処理とは分ける。 */
