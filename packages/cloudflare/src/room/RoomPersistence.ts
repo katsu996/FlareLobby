@@ -5,6 +5,8 @@ import type {
   JsonValue,
   MatchRoom,
   RoomSnapshot,
+  RoomState,
+  RoomStatus,
   ProtocolMessage,
   ServerEventEnvelope,
   Timestamp,
@@ -34,7 +36,6 @@ import {
 import {
   normalizeScheduledOperation,
   normalizeProcessedCommand,
-  createRoomState,
   parseJsonObject,
   parseMatchmakingPool,
   parseJsonValue,
@@ -912,4 +913,27 @@ function parseRoomSnapshotResult(value: JsonValue): RoomSnapshot {
   }
 
   return value as unknown as RoomSnapshot;
+}
+
+function createRoomState(
+  status: RoomStatus,
+  startedAt: string | null,
+): RoomState {
+  if (status === "waiting") {
+    return Object.freeze({ status: "waiting" });
+  }
+
+  if (startedAt === null) {
+    throw new FlareLobbyError("CONNECTION_FAILED");
+  }
+
+  if (status === "preparing") {
+    return Object.freeze({ status, preparationStartedAt: startedAt });
+  }
+
+  if (status === "in_progress") {
+    return Object.freeze({ status, startedAt });
+  }
+
+  return Object.freeze({ status, finishedAt: startedAt });
 }

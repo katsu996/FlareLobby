@@ -62,3 +62,15 @@ export function createRequestId(factory: () => RequestId): RequestId {
     throw new FlareLobbyError("CONNECTION_FAILED");
   }
 }
+
+export function requestOptions(options: {
+  readonly requestId?: RequestId;
+  readonly signal?: AbortSignal;
+}) {
+  return {
+    ...requestSignalOptions(options.signal),
+    ...(options.requestId === undefined
+      ? {}
+      : { requestId: options.requestId }),
+  };
+}

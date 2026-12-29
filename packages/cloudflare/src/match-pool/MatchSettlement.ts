@@ -1,4 +1,9 @@
 import {
+  parseStoredRoomInitialization,
+  parseCandidate,
+  parseMatchResult,
+} from "./MatchRecords.js";
+import {
   FlareLobbyError,
   averageMemberRating,
   getMatchmakingSearchWidth,
@@ -30,18 +35,13 @@ import type {
 } from "./MatchTypes.js";
 import {
   DEFAULT_MATCHMAKING_MATCH_RETRY_DELAY_MS,
+  DEFAULT_MATCHMAKING_MATCH_MAX_RETRY_DELAY_MS,
   parseSearchPolicy,
   parseTicketMembers,
-  parseStoredRoomInitialization,
   normalizeMatchIntentIdentifier,
   normalizePositiveSafeInteger,
-  getMatchSettlementErrorCode,
-  isRetryableMatchSettlementError,
-  getMatchSettlementRetryDelay,
   normalizeMatchResult,
   normalizeMatchRoom,
-  parseCandidate,
-  parseMatchResult,
   normalizeNow,
   deepFreeze,
 } from "./MatchInput.js";
@@ -569,4 +569,30 @@ export class MatchSettlement {
           : new Date(row.completedAt).toISOString(),
     });
   }
+}
+
+function getMatchSettlementErrorCode(error: unknown): FlareLobbyErrorCode {
+  return error instanceof FlareLobbyError ? error.code : "CONNECTION_FAILED";
+}
+
+function isRetryableMatchSettlementError(code: FlareLobbyErrorCode): boolean {
+  return ![
+    "INVALID_PAYLOAD",
+    "INVALID_MESSAGE",
+    "UNAUTHENTICATED",
+    "FORBIDDEN",
+    "ROOM_FULL",
+    "ROOM_FINISHED",
+    "CANCELLED",
+    "UNSUPPORTED_PROTOCOL_VERSION",
+    "UNKNOWN_EVENT",
+  ].includes(code);
+}
+
+function getMatchSettlementRetryDelay(attemptCount: number): number {
+  const exponent = Math.max(0, Math.min(attemptCount - 1, 6));
+  return Math.min(
+    DEFAULT_MATCHMAKING_MATCH_RETRY_DELAY_MS * 2 ** exponent,
+    DEFAULT_MATCHMAKING_MATCH_MAX_RETRY_DELAY_MS,
+  );
 }

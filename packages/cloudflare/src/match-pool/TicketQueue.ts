@@ -1,3 +1,4 @@
+import { parseStoredTicketResult } from "./MatchRecords.js";
 import { averageMemberRating, FlareLobbyError } from "@flarelobby/core";
 import {
   createObservabilityContext,
@@ -21,7 +22,6 @@ import {
   normalizeCreation,
   normalizeCancellation,
   normalizeTicketId,
-  parseStoredTicketResult,
   isRecord,
   isNonEmptyString,
   normalizeNow,

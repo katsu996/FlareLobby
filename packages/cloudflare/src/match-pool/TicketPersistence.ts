@@ -1,4 +1,9 @@
 import {
+  parseStoredTicketResult,
+  parseCandidate,
+  parseMatchResult,
+} from "./MatchRecords.js";
+import {
   FlareLobbyError,
   PROTOCOL_VERSION,
   getMatchmakingSearchWidth,
@@ -33,9 +38,6 @@ import {
   createMatchRoomInitialization,
   toMatchmakingAttributeObject,
   parseJsonObject,
-  parseStoredTicketResult,
-  parseCandidate,
-  parseMatchResult,
   isGatewayPrincipalEnvelope,
   deepFreeze,
 } from "./MatchInput.js";

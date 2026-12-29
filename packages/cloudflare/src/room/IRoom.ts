@@ -169,7 +169,7 @@ export interface IRoomDurableObject {
     gatewayPrincipal: GatewayPrincipalEnvelope,
   ): Promise<Principal | null>;
 
-  /** 内部メソッド（テスト用の直接呼び出し） */
+  /** @deprecated 参加処理は行いません。状態の参照には getSnapshot() を使用してください。 */
   internalJoinParticipant(
     room: RoomRow,
     participant: ParticipantRow,
@@ -179,6 +179,7 @@ export interface IRoomDurableObject {
     context: FlareLobbyObservabilityContext,
   ): Promise<RoomSnapshot>;
 
+  /** @deprecated leave() の戻り値の snapshot を使用してください。 */
   internalLeaveParticipant(
     room: RoomRow,
     participantId: string,

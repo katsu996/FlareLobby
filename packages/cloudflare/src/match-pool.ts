@@ -1,3 +1,4 @@
+import { parseCandidate } from "./match-pool/MatchRecords.js";
 import { DurableObject } from "cloudflare:workers";
 import {
   FlareLobbyError,
@@ -48,7 +49,6 @@ import {
   normalizeEventQuery,
   normalizeTicketId,
   getTicketMemberIds,
-  parseCandidate,
   parseAfterSequence,
   isRecord,
   normalizeSearchNow,

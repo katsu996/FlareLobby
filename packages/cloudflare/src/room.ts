@@ -630,7 +630,8 @@ export class RoomDurableObject
   ): Promise<RoomProcessedCommand | null> {
     return this.persistence.getProcessedCommand(requestId);
   }
-  /** 内部メソッド: テスト用の直接呼び出し（内部結合状態で参加処理） */
+
+  /** @deprecated 参加処理は行いません。状態の参照には getSnapshot() を使用してください。 */
   public async internalJoinParticipant(
     _room: RoomRow,
     _participant: ParticipantRow,
@@ -642,7 +643,7 @@ export class RoomDurableObject
     return this.persistence.readRequiredSnapshot();
   }
 
-  /** 内部メソッド: テスト用の直接呼び出し（内部結合状態で退出処理） */
+  /** @deprecated leave() の戻り値の snapshot を使用してください。 */
   public async internalLeaveParticipant(
     _room: RoomRow,
     _participantId: string,
