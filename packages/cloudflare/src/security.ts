@@ -490,7 +490,7 @@ export async function verifyWebSocketJoinToken(
   token: string,
   options: FlareLobbyWebSocketJoinTokenVerificationOptions,
 ): Promise<ProtocolResult<FlareLobbyRoomTokenClaims>> {
-  return verifyWebSocketRoomTokenPurpose(tokenSecret, token, "join", options);
+  return verifyRoomClaims(tokenSecret, token, "join", options);
 }
 
 /** 主体を別経路で持たない WebSocket Upgrade 用に、再開用トークンを検証します。 */
@@ -499,7 +499,7 @@ export async function verifyWebSocketResumeToken(
   token: string,
   options: FlareLobbyWebSocketJoinTokenVerificationOptions,
 ): Promise<ProtocolResult<FlareLobbyRoomTokenClaims>> {
-  return verifyWebSocketRoomTokenPurpose(tokenSecret, token, "resume", options);
+  return verifyRoomClaims(tokenSecret, token, "resume", options);
 }
 
 /** WebSocket Upgrade 用に、参加用または再開用トークンを検証します。 */
@@ -508,24 +508,14 @@ export async function verifyWebSocketRoomToken(
   token: string,
   options: FlareLobbyWebSocketRoomTokenVerificationOptions,
 ): Promise<ProtocolResult<FlareLobbyRoomTokenClaims>> {
-  const join = await verifyWebSocketRoomTokenPurpose(
-    tokenSecret,
-    token,
-    "join",
-    options,
-  );
-
-  if (join.ok) {
-    return join;
-  }
-
-  return verifyWebSocketRoomTokenPurpose(tokenSecret, token, "resume", options);
+  // parseSignedTokenPayload が用途を join / resume に限定するので検証は一度でよい。
+  return verifyRoomClaims(tokenSecret, token, "either", options);
 }
 
-async function verifyWebSocketRoomTokenPurpose(
+async function verifyRoomClaims(
   tokenSecret: string,
   token: string,
-  purpose: FlareLobbyRoomTokenPurpose,
+  purpose: FlareLobbyRoomTokenPurpose | "either",
   options: FlareLobbyWebSocketRoomTokenVerificationOptions,
 ): Promise<ProtocolResult<FlareLobbyRoomTokenClaims>> {
   const now = options.now ?? Date.now();
@@ -546,7 +536,7 @@ async function verifyWebSocketRoomTokenPurpose(
   if (
     payload === null ||
     payload.kind !== "room" ||
-    payload.purpose !== purpose ||
+    (purpose !== "either" && payload.purpose !== purpose) ||
     payload.expiresAt <= now ||
     payload.roomId !== options.roomId ||
     (options.role !== undefined && payload.role !== options.role) ||
@@ -744,49 +734,11 @@ async function verifyRoomToken(
   options: FlareLobbyRoomTokenVerificationOptions,
 ): Promise<ProtocolResult<FlareLobbyRoomTokenClaims>> {
   const principal = normalizePrincipal(options.principal);
-  const now = options.now ?? Date.now();
-
-  if (
-    principal === null ||
-    !isNonEmptyString(options.roomId) ||
-    (options.role !== undefined && !isRoomParticipantRole(options.role)) ||
-    (options.participantId !== undefined &&
-      !isNonEmptyString(options.participantId)) ||
-    !isSafeTimestamp(now) ||
-    !isUsableSecret(tokenSecret)
-  ) {
-    return protocolFailure("UNAUTHENTICATED");
-  }
-
-  const payload = await verifySignedToken(tokenSecret, token);
-
-  if (
-    payload === null ||
-    payload.kind !== "room" ||
-    payload.purpose !== purpose ||
-    payload.expiresAt <= now ||
-    payload.principalId !== principal.id ||
-    payload.roomId !== options.roomId ||
-    (options.role !== undefined && payload.role !== options.role) ||
-    (options.participantId !== undefined &&
-      payload.participantId !== options.participantId)
-  ) {
-    return protocolFailure("UNAUTHENTICATED");
-  }
-
-  return protocolSuccess(
-    Object.freeze({
-      purpose: payload.purpose,
-      role: payload.role,
-      principalId: payload.principalId,
-      roomId: payload.roomId,
-      expiresAt: payload.expiresAt,
-      nonce: payload.nonce,
-      ...(payload.participantId === undefined
-        ? {}
-        : { participantId: payload.participantId }),
-    }),
-  );
+  if (principal === null) return protocolFailure("UNAUTHENTICATED");
+  const claims = await verifyRoomClaims(tokenSecret, token, purpose, options);
+  return claims.ok && claims.value.principalId !== principal.id
+    ? protocolFailure("UNAUTHENTICATED")
+    : claims;
 }
 
 async function readRequestBodyWithinLimit(
