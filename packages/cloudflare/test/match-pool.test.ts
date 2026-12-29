@@ -1685,6 +1685,20 @@ describe("Match Pool Durable Object", () => {
     expect((await receiveEvent()).payload.ticket.status).toBe("creating");
     expect((await receiveEvent()).payload.ticket.status).toBe("waiting");
 
+    // 予約後のコマンド保存で失敗しても未確定の reserved は配信しない。
+    const request = createTicketOptions(
+      await createGatewayPrincipal("rollback-peer"),
+    );
+    await runInDurableObject(
+      stub,
+      async (instance: MatchPoolDurableObject, state) => {
+        state.storage.sql.exec(
+          `CREATE TRIGGER fail_command BEFORE INSERT ON flarelobby_matchmaking_processed_commands BEGIN SELECT RAISE(ABORT, 'command failed'); END;`,
+        );
+        await expect(instance.createTicket(request)).rejects.toThrow();
+        state.storage.sql.exec("DROP TRIGGER fail_command");
+      },
+    );
     const cancelled = await stub.cancelTicket({
       gatewayPrincipal: principal,
       ticketId: ticket.id,

@@ -10,6 +10,7 @@ import type {
 } from "@flarelobby/core";
 import type {
   MatchmakingSearchResult,
+  MatchmakingTicketEvent,
   PoolRow,
   TicketRow,
 } from "./MatchTypes.js";
@@ -24,7 +25,7 @@ export class MatchSearch {
 
   public searchCandidatesAt(
     nowMs: number,
-    reserve = false,
+    events?: MatchmakingTicketEvent[],
   ): MatchmakingSearchResult {
     const pool = this.store.requirePool();
     const policy = parseSearchPolicy(pool.searchPolicyJson);
@@ -39,14 +40,14 @@ export class MatchSearch {
     );
 
     const progress =
-      reserve && candidates.length ? this.store.readProgress() : undefined;
-    const selected = reserve
+      events && candidates.length ? this.store.readProgress() : undefined;
+    const selected = events
       ? candidates.filter(({ candidate }) =>
-          this.reserveCandidateRows(candidate, nowMs, progress),
+          this.reserveCandidateRows(candidate, nowMs, events, progress),
         )
       : candidates;
     // 上限到達時だけ追加探索を予約。成立がなければ再予約せず、DO 再生成後も継続できる。
-    if (reserve) {
+    if (events) {
       const next = shouldContinueMatchmakingSearch(
         policy,
         rows.length,
@@ -69,12 +70,14 @@ export class MatchSearch {
       nowMs,
       selected,
       rows,
-      reserve && selected.length > 0,
+      events !== undefined && selected.length > 0,
     );
   }
 
   public searchAndReserveCandidatesAt(nowMs: number): MatchmakingSearchResult {
-    return this.searchCandidatesAt(nowMs, true);
+    return this.store.commit((events) =>
+      this.searchCandidatesAt(nowMs, events),
+    );
   }
 
   private createSearchResult(
@@ -132,6 +135,7 @@ export class MatchSearch {
   public reserveCandidateRows(
     candidate: MatchCandidate,
     reservedAtMs: number,
+    events: MatchmakingTicketEvent[],
     progress = this.store.readProgress(),
   ): boolean {
     const firstId = candidate.ticketIds[0];
@@ -154,21 +158,20 @@ export class MatchSearch {
     // 再送は予約済みの経路で処理する。待機中の組に既存の成立意図は使えない。
     if (this.store.readMatchIntentByCandidateId(candidate.id)) return false;
     const reservedAt = new Date(reservedAtMs).toISOString();
-    this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(
-        `UPDATE flarelobby_matchmaking_tickets
+    this.ctx.storage.sql.exec(
+      `UPDATE flarelobby_matchmaking_tickets
          SET status = 'reserved', reserved_candidate_json = ?, reserved_at = ?
          WHERE ticket_id IN (?, ?) AND status = 'waiting'`,
-        JSON.stringify(candidate),
-        reservedAt,
-        firstId,
-        secondId,
-      );
-      this.store.ensureMatchIntent(candidate, reservedAtMs);
-    });
+      JSON.stringify(candidate),
+      reservedAt,
+      firstId,
+      secondId,
+    );
+    this.store.ensureMatchIntent(candidate, reservedAtMs);
     for (const ticketId of candidate.ticketIds) {
       progress.waitingCount--;
       this.store.appendTicketEvent(
+        events,
         ticketId,
         "reserved",
         reservedAtMs,

@@ -21,6 +21,7 @@ import type {
   MatchmakingMatchIntent,
   MatchmakingMatchProcessingOptions,
   MatchmakingTicketRecord,
+  MatchmakingTicketEvent,
   MatchmakingTicketMatchOptions,
   PoolRow,
   TicketRow,
@@ -209,22 +210,31 @@ export class MatchSettlement {
       getMatchmakingSearchWidth(searchPolicy, secondWaitTimeMs),
     );
 
-    const progress = this.store.readProgress();
-    for (const ticketId of [firstId, secondId]) {
-      this.ctx.storage.sql.exec(
-        `UPDATE flarelobby_matchmaking_tickets
+    this.store.commit((events) => {
+      const progress = this.store.readProgress();
+      for (const ticketId of [firstId, secondId]) {
+        this.ctx.storage.sql.exec(
+          `UPDATE flarelobby_matchmaking_tickets
          SET status = 'matched', match_result_json = ?, matched_at = ?
          WHERE ticket_id = ? AND status = 'reserved'`,
-        resultJson,
-        matchedAt,
-        ticketId,
-      );
-      progress.activeCount--;
-      this.store.appendTicketEvent(ticketId, "matched", matchedAtMs, progress);
-    }
+          resultJson,
+          matchedAt,
+          ticketId,
+        );
+        progress.activeCount--;
+        this.store.appendTicketEvent(
+          events,
+          ticketId,
+          "matched",
+          matchedAtMs,
+          progress,
+        );
+      }
 
-    this.completeMatchIntent(result);
-    await this.store.releaseTicketQueues([first, second]);
+      this.completeMatchIntent(result);
+      this.store.releaseTicketQueues([first, second]);
+    });
+    await this.store.flushPartyReleases([first, second]);
 
     if (verifyRoom) await this.search.synchronizeAlarm();
 
@@ -464,31 +474,36 @@ export class MatchSettlement {
     code: FlareLobbyErrorCode,
   ): Promise<void> {
     const nowMs = Date.now();
-    const failed = this.ctx.storage.sql.exec(
-      `UPDATE flarelobby_matchmaking_match_intents
+    const released = this.store.commit((events) => {
+      const failed = this.ctx.storage.sql.exec(
+        `UPDATE flarelobby_matchmaking_match_intents
        SET status = 'failed',
            next_attempt_at = NULL,
            last_error_code = ?,
            updated_at = ?
        WHERE match_id = ? AND status = 'initializing' AND attempt_count = ?`,
-      code,
-      nowMs,
-      intent.matchId,
-      intent.attemptCount,
-    );
-    // RPC 中に次の試行が開始された場合は予約もそのまま残す。
-    if (!failed.rowsWritten) return;
-
-    await this.releaseReservedCandidate(
-      parseCandidate(intent.candidateJson),
-      nowMs,
-    );
+        code,
+        nowMs,
+        intent.matchId,
+        intent.attemptCount,
+      );
+      // RPC 中に次の試行が開始された場合は予約もそのまま残す。
+      if (!failed.rowsWritten) return [];
+      return this.releaseReservedCandidate(
+        parseCandidate(intent.candidateJson),
+        nowMs,
+        events,
+      );
+    });
+    await this.store.flushPartyReleases(released);
   }
 
-  private async releaseReservedCandidate(
+  private releaseReservedCandidate(
     candidate: MatchCandidate,
     cancelledAtMs: number,
-  ): Promise<void> {
+    events: MatchmakingTicketEvent[],
+  ): TicketRow[] {
+    const released: TicketRow[] = [];
     const cancelledAt = new Date(cancelledAtMs).toISOString();
 
     for (const ticketId of candidate.ticketIds) {
@@ -510,17 +525,16 @@ export class MatchSettlement {
         cancelledAt,
         ticketId,
       );
-      this.store.appendTicketEvent(ticketId, "cancelled", cancelledAtMs);
+      this.store.appendTicketEvent(
+        events,
+        ticketId,
+        "cancelled",
+        cancelledAtMs,
+      );
+      released.push(row);
     }
-
-    await this.store.releaseTicketQueues(
-      candidate.ticketIds
-        .map((ticketId) => this.store.readTicketRow(ticketId))
-        .filter(
-          (row): row is TicketRow =>
-            row !== undefined && row.status === "cancelled",
-        ),
-    );
+    this.store.releaseTicketQueues(released);
+    return released;
   }
 
   private toMatchIntent(row: MatchIntentRow): MatchmakingMatchIntent {

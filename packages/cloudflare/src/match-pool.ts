@@ -183,7 +183,7 @@ export class MatchPoolDurableObject
             }
           }
           if (searchChanged || roomChanged) {
-            this.ctx.storage.transactionSync(() => {
+            this.store.commit((events) => {
               this.ctx.storage.sql.exec(
                 `UPDATE flarelobby_matchmaking_pools SET search_policy_json = ?, match_room_json = ?, revision = revision + 1 WHERE singleton_id = 1`,
                 searchChanged
@@ -192,7 +192,7 @@ export class MatchPoolDurableObject
                 roomChanged ? normalized.matchRoomJson : existing.matchRoomJson,
               );
               if (searchChanged)
-                this.search.searchAndReserveCandidatesAt(Date.now());
+                this.search.searchCandidatesAt(Date.now(), events);
             });
             if (searchChanged)
               await this.settlement.processPendingMatches({
@@ -278,13 +278,15 @@ export class MatchPoolDurableObject
     }
 
     if (current.searchPolicyJson !== searchPolicyJson) {
-      this.ctx.storage.sql.exec(
-        `UPDATE flarelobby_matchmaking_pools
+      this.store.commit((events) => {
+        this.ctx.storage.sql.exec(
+          `UPDATE flarelobby_matchmaking_pools
          SET search_policy_json = ?, revision = revision + 1
          WHERE singleton_id = 1`,
-        searchPolicyJson,
-      );
-      this.search.searchAndReserveCandidatesAt(Date.now());
+          searchPolicyJson,
+        );
+        this.search.searchCandidatesAt(Date.now(), events);
+      });
       await this.settlement.processPendingMatches();
     } else {
       await this.search.synchronizeAlarm();
@@ -553,7 +555,11 @@ export class MatchPoolDurableObject
       });
     }
 
-    if (!this.search.reserveCandidateRows(candidate, Date.now())) {
+    if (
+      !this.store.commit((events) =>
+        this.search.reserveCandidateRows(candidate, Date.now(), events),
+      )
+    ) {
       throw new FlareLobbyError("CONFLICT", {
         message: "待機中ではないチケットを候補として確保できません。",
       });
