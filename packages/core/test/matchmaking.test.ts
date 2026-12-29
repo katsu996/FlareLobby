@@ -144,6 +144,19 @@ function partyTicket(
 }
 
 describe("1 対 1 マッチング候補探索", () => {
+  it("探索上限の外でも別人によるチケット ID の重複を拒否する", () => {
+    const tickets = [
+      ticket("a", 1000),
+      ticket("b", 1000),
+      { ...ticket("c", 1800), id: "a" },
+    ];
+    expect(() =>
+      selectMatchCandidates(tickets, {
+        now: NOW,
+        policy: { maxTicketsPerSearch: 2 },
+      }),
+    ).toThrow("重複");
+  });
   it("探索上限はレート順ではなく待機順で適用する", () => {
     const tickets = [
       ticket("c", 2000),

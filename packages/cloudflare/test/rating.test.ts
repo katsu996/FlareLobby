@@ -414,6 +414,20 @@ describe("レーティング Gateway", () => {
       env,
       {} as ExecutionContext,
     );
+    const stub = env.FLARE_LOBBY_MATCH_POOLS.getByName(
+      createMatchmakingPoolKey(pool),
+    );
+    expect(await stub.getPool()).toBeNull();
+    const invalidMethod = await worker.fetch(
+      new Request(
+        `https://example.test/v1/matchmaking/pools/${pool.id}/tickets`,
+        { headers },
+      ) as Parameters<typeof worker.fetch>[0],
+      env,
+      {} as ExecutionContext,
+    );
+    expect(invalidMethod.status).toBe(404);
+    expect(await stub.getPool()).toBeNull();
     expect(resultResponse.status).toBe(403);
     await expect(resultResponse.json()).resolves.toMatchObject({
       code: "FORBIDDEN",

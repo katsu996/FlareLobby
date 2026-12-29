@@ -416,6 +416,26 @@ describe("@flarelobby/testing の決定論的テスト補助", () => {
     expect(replaySimulation(result.replay)).toEqual(result);
   });
 
+  it("先着の端数チケットを統計に残しつつ探索枠から除外する", () => {
+    const result = simulateMatchmaking({
+      seed: 42,
+      startAt: NOW,
+      durationMs: 1000,
+      partySize: 2,
+      pool: { ...pool, teamSize: 2, maxPartySize: 2 },
+      players: [
+        ...["a", "b", "c", "d"].map((id) => player(id, 1500, NOW + 1)),
+        player("e", 1500),
+      ],
+      searchPolicy: { maxTicketsPerSearch: 2 },
+    });
+    expect(result.matches[0]?.playerIds).toEqual(["a", "b", "c", "d"]);
+    expect(result.unmatchedTickets).toMatchObject([
+      { playerIds: ["e"], status: "waiting" },
+    ]);
+    expect(replaySimulation(result.replay)).toEqual(result);
+  });
+
   it("maxPartySize を省略した Pool では 2 人チームを指定できない", () => {
     expect(() =>
       simulateMatchmaking({

@@ -341,7 +341,8 @@ export function simulateMatchmaking(
   const recordsById = new Map(records.map((record) => [record.id, record]));
   const arrivals = new Map<number, WorkingTicket[]>();
   const departures = new Map<number, WorkingTicket[]>();
-  const waiting = new Set<WorkingTicket>();
+  // 本番同様、端数も統計に残すが、人数が揃った組だけが探索枠を使う。
+  const eligible = new Set<WorkingTicket>();
   // records の ID 順を同時刻のイベントでも保つ。開始前のイベントは開始時に処理する。
   for (const record of records) {
     schedule(arrivals, Math.max(startMs, record.joinedAtMs), record);
@@ -371,7 +372,10 @@ export function simulateMatchmaking(
     clock.advanceTo(timeMs);
 
     for (const record of arrivals.get(timeMs) ?? []) {
-      waiting.add(record);
+      if (record.members.length > (pool.maxPartySize ?? 1)) {
+        throw new RangeError("構成員は pool.maxPartySize 以下にしてください。");
+      }
+      if (record.members.length === (pool.teamSize ?? 1)) eligible.add(record);
       record.status = "waiting";
       sequence += 1;
       events.push({
@@ -385,9 +389,8 @@ export function simulateMatchmaking(
     }
 
     for (const record of departures.get(timeMs) ?? []) {
-      if (!waiting.delete(record)) {
-        continue;
-      }
+      if (record.status !== "waiting") continue;
+      eligible.delete(record);
 
       // 開始前のイベントも実際の発生順で決め、同時刻だけ取消を優先する。
       const cancelled =
@@ -406,7 +409,7 @@ export function simulateMatchmaking(
       });
     }
 
-    const waitingTickets = [...waiting]
+    const waitingTickets = [...eligible]
       .sort(compareWorkingTickets)
       .slice(0, searchPolicy.maxTicketsPerSearch)
       .map((record) => toSearchTicket(record, pool));
@@ -429,8 +432,8 @@ export function simulateMatchmaking(
         continue;
       }
 
-      waiting.delete(first);
-      waiting.delete(second);
+      eligible.delete(first);
+      eligible.delete(second);
       first.status = "matched";
       second.status = "matched";
       first.matchedAtMs = timeMs;
@@ -463,7 +466,7 @@ export function simulateMatchmaking(
       searchPolicy,
       waitingTickets.length,
       selected.length,
-      waiting.size,
+      eligible.size,
     )
       ? timeMs + 1
       : Infinity;
