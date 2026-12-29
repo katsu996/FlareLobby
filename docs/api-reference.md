@@ -506,6 +506,8 @@ Room の既定値は `DEFAULT_DISCONNECT_GRACE_PERIOD_MS`、`DEFAULT_EVENT_HISTO
 `partySize` を指定するとプレイヤーが ID 順に固定人数のパーティーへグループ化され、
 パーティーごとに 1 枚のチケットが作られます。チケット結果の `playerIds` には全構成員が
 含まれ、Pool の `teamSize` を併せて指定することでパーティーキューを検証できます。
+`teamSize` と人数が異なるチケットも統計には残りますが、探索枠は消費しません。
+構成員数が `maxPartySize` を超える場合は `RangeError` になります。
 
 ## エラーコード
 

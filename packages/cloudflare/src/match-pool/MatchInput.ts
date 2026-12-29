@@ -489,16 +489,7 @@ export function normalizeCreation(
     principal.playerId,
     pool.poolId,
   );
-  const region =
-    options["region"] === undefined
-      ? pool.region
-      : normalizeNonEmptyString(options["region"]);
-
-  if (region !== pool.region) {
-    throw new FlareLobbyError("CONFLICT", {
-      message: "チケットのリージョンが Match Pool と一致しません。",
-    });
-  }
+  const region = normalizeTicketRegion(options["region"], pool.region);
 
   const inputMethod = normalizeInputMethod(
     options["inputMethod"],
@@ -719,7 +710,19 @@ function normalizeRating(
   return ratingValue;
 }
 
-function normalizeInputMethod(
+export function normalizeTicketRegion(
+  value: unknown,
+  poolRegion: string,
+): string {
+  if (value !== undefined && normalizeNonEmptyString(value) !== poolRegion) {
+    throw new FlareLobbyError("CONFLICT", {
+      message: "チケットのリージョンが Match Pool と一致しません。",
+    });
+  }
+  return poolRegion;
+}
+
+export function normalizeInputMethod(
   inputMethod: unknown,
   inputMode: unknown,
 ): string {
@@ -743,7 +746,7 @@ function normalizeInputMethod(
   return normalized;
 }
 
-function normalizeExpiresAt(
+export function normalizeExpiresAt(
   expiresAt: unknown,
   ttlMs: unknown,
   now: number,
@@ -808,12 +811,7 @@ export function normalizeEventQuery(
   };
 }
 
-function normalizeRequestId(value: unknown): string {
-  if (!isNonEmptyString(value) || value.length > 1_024) {
-    throw new FlareLobbyError("INVALID_PAYLOAD");
-  }
-  return value;
-}
+export const normalizeRequestId = normalizeNonEmptyString;
 
 export function normalizeTicketId(value: unknown): string {
   if (!isNonEmptyString(value) || value.length > 256) {

@@ -436,6 +436,18 @@ describe("@flarelobby/testing の決定論的テスト補助", () => {
     expect(replaySimulation(result.replay)).toEqual(result);
   });
 
+  it("探索対象外でも maxPartySize を超えたチケットを拒否する", () => {
+    expect(() =>
+      simulateMatchmaking({
+        seed: 42,
+        startAt: NOW,
+        players: [player("a", 1500), player("b", 1500)],
+        partySize: 2,
+        pool: { ...pool, teamSize: 1, maxPartySize: 1 },
+      }),
+    ).toThrow(/maxPartySize/u);
+  });
+
   it("maxPartySize を省略した Pool では 2 人チームを指定できない", () => {
     expect(() =>
       simulateMatchmaking({

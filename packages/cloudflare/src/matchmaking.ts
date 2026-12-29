@@ -20,7 +20,13 @@ import {
   registerTeamMatchResult,
 } from "./rating.js";
 import type { MatchResultRegistrationInput } from "./rating.js";
-import { createMatchmakingPoolKey } from "./match-pool/MatchInput.js";
+import {
+  createMatchmakingPoolKey,
+  normalizeRequestId,
+  normalizeTicketRegion,
+  normalizeInputMethod,
+  normalizeExpiresAt,
+} from "./match-pool/MatchInput.js";
 import {
   authorizeGatewayOperation,
   createErrorResponse,
@@ -302,10 +308,7 @@ async function createTicket<TApp extends AnyFlareLobbyApp>(
     return createErrorResponse(body.error);
   }
 
-  const requestId = readRequestId(request, body.value);
-  if (requestId === null) {
-    return createErrorResponse(new FlareLobbyError("INVALID_PAYLOAD"));
-  }
+  const requestId = normalizeRequestId(readRequestId(request, body.value));
 
   const requestedPool = body.value["pool"];
   if (
@@ -315,14 +318,21 @@ async function createTicket<TApp extends AnyFlareLobbyApp>(
     return createErrorResponse(new FlareLobbyError("CONFLICT"));
   }
 
-  const region = readOptionalString(body.value["region"]);
-  const inputMethod = readOptionalString(body.value["inputMethod"]);
-  const inputMode = readOptionalString(body.value["inputMode"]);
+  const region = normalizeTicketRegion(
+    body.value["region"],
+    poolConfiguration.region,
+  );
+  const inputMethod = normalizeInputMethod(
+    readOptionalString(body.value["inputMethod"]),
+    readOptionalString(body.value["inputMode"]),
+  );
   const searchAttributes = readOptionalJsonObject(
     body.value["searchAttributes"],
   );
   const expiresAt = readOptionalExpiry(body.value["expiresAt"]);
   const ttlMs = readOptionalNumber(body.value["ttlMs"]);
+  // 相対期限の再送判定には元の ttlMs を使い、確定時刻は DO で計算する。
+  normalizeExpiresAt(expiresAt, ttlMs, Date.now());
   // 旧 SDK の指定は形式だけ検証し、検索レートにはサーバーの値だけを使う。
   const suppliedRating = body.value["rating"];
   if (
@@ -370,9 +380,8 @@ async function createTicket<TApp extends AnyFlareLobbyApp>(
     requestId,
     rating: Math.round(rating),
     ratingConfiguration: poolConfiguration.rating ?? {},
-    ...(region === undefined ? {} : { region }),
-    ...(inputMethod === undefined ? {} : { inputMethod }),
-    ...(inputMode === undefined ? {} : { inputMode }),
+    region,
+    inputMethod,
     ...(searchAttributes === undefined ? {} : { searchAttributes }),
     ...(expiresAt === undefined ? {} : { expiresAt }),
     ...(ttlMs === undefined ? {} : { ttlMs }),
