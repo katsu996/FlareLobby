@@ -12,6 +12,11 @@ import {
 } from "../../shared/rps-session.js";
 import { createClient } from "@supabase/supabase-js";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  bindLobbyControls,
+  createRequestId,
+  element,
+} from "../../shared/lobby-controls.js";
 import { createFlareLobbyClient } from "@flarelobby/client";
 import type { FlareLobbyClient, Room } from "@flarelobby/client";
 import type { MatchmakingPool } from "@flarelobby/core";
@@ -129,47 +134,15 @@ if (pendingInviteCode !== null) {
 }
 
 guestStart.addEventListener("click", () => void startGuestSession());
-element<HTMLButtonElement>("show-custom").addEventListener("click", () => {
-  showMode("custom");
+bindLobbyControls({
+  showMode,
+  refreshRating: () => session.refreshRating(),
+  logout,
+  leaveRoom,
+  joinRankedQueue,
+  createCustomRoom,
+  joinCustomRoom,
 });
-element<HTMLButtonElement>("show-ranked").addEventListener("click", () => {
-  showMode("ranked");
-  void session.refreshRating();
-});
-element<HTMLButtonElement>("custom-back").addEventListener("click", () =>
-  showMode(),
-);
-element<HTMLButtonElement>("ranked-back").addEventListener("click", () =>
-  showMode(),
-);
-element<HTMLButtonElement>("logout").addEventListener(
-  "click",
-  () => void logout(),
-);
-element<HTMLButtonElement>("custom-leave").addEventListener(
-  "click",
-  () => void leaveRoom(),
-);
-element<HTMLButtonElement>("ranked-leave").addEventListener(
-  "click",
-  () => void leaveRoom(),
-);
-rankedJoin.addEventListener("click", () => void joinRankedQueue());
-
-element<HTMLFormElement>("custom-create-form").addEventListener(
-  "submit",
-  (event) => {
-    event.preventDefault();
-    void createCustomRoom();
-  },
-);
-element<HTMLFormElement>("custom-join-form").addEventListener(
-  "submit",
-  (event) => {
-    event.preventDefault();
-    void joinCustomRoom();
-  },
-);
 
 void restoreSession();
 void initTurnstileWidget();
@@ -497,16 +470,4 @@ function showError(error: unknown): void {
     typeof value.message === "string" ? value.message : "通信に失敗しました。",
     "danger",
   );
-}
-
-function createRequestId(prefix: string): string {
-  return `${prefix}-${crypto.randomUUID()}`;
-}
-
-function element<T extends Element>(id: string): T {
-  const value = document.getElementById(id);
-  if (value === null) {
-    throw new Error(`サンプルUIの要素がありません: ${id}`);
-  }
-  return value as unknown as T;
 }
