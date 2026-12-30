@@ -61,7 +61,7 @@ jobs:
           retention-days: 14
       - name: Upload coverage to Codecov
         if: ${{ !cancelled() }}
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           files: packages/core/coverage/lcov.info,packages/client/coverage/lcov.info,packages/testing/coverage/lcov.info,packages/cloudflare/coverage/lcov.info,examples/local-demo/coverage/lcov.info,examples/hosted-demo/coverage/lcov.info,templates/supabase/coverage/lcov.info
           fail_ci_if_error: false
