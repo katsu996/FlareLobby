@@ -160,18 +160,21 @@ describe("Party Durable Object", () => {
     const registry = env.FLARE_LOBBY_PARTY_MEMBERSHIPS.getByName(playerId);
     expect(await registry.claim(playerId, null, partyId)).toBe(true);
     const stub = env.FLARE_LOBBY_PARTIES.getByName(partyId);
-    await runInDurableObject(stub, async (instance, state) => {
-      state.storage.sql.exec(
-        "INSERT INTO flarelobby_party_releases (player_id) VALUES (?)",
-        playerId,
-      );
-      await instance.alarm!();
-      expect(
-        state.storage.sql
-          .exec("SELECT * FROM flarelobby_party_releases")
-          .toArray(),
-      ).toEqual([]);
-    });
+    await runInDurableObject(
+      stub,
+      async (instance: PartyDurableObject, state) => {
+        state.storage.sql.exec(
+          "INSERT INTO flarelobby_party_releases (player_id) VALUES (?)",
+          playerId,
+        );
+        await instance.alarm();
+        expect(
+          state.storage.sql
+            .exec("SELECT * FROM flarelobby_party_releases")
+            .toArray(),
+        ).toEqual([]);
+      },
+    );
     const party = await env.FLARE_LOBBY_PARTIES.getByName(
       newPartyId(),
     ).createParty({

@@ -123,7 +123,7 @@ const rerun = replaySimulation(result.replay);
 
 ## Workers 横断統合テスト
 
-`packages/cloudflare` の統合テストは `@cloudflare/vitest-pool-workers` で
+`packages/cloudflare` の統合テストは `@cloudflare/vitest-plugin` で
 Workers Runtime、Durable Objects、D1 を同じテスト環境へ接続します。D1 は
 `migrations/` の SQL をテストファイル開始時に `applyD1Migrations()` で適用し、
 Durable Objects は `wrangler.jsonc` の SQLite migration と同じ Binding を使います。

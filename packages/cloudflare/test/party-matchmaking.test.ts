@@ -301,19 +301,22 @@ describe("パーティー単位のマッチング統合", () => {
     const partyStub = env.FLARE_LOBBY_PARTIES.getByName(party.partyId);
     const ticketId = crypto.randomUUID();
     await partyStub.beginQueueTicket({ gatewayPrincipal, ticketId, poolKey });
-    await runInDurableObject(stub, async (instance, state) => {
-      state.storage.sql.exec(
-        "INSERT INTO flarelobby_queue_releases(ticket_id,party_id,retry_at) VALUES(?,?,0)",
-        ticketId,
-        party.partyId,
-      );
-      await instance.alarm!();
-      expect(
-        state.storage.sql
-          .exec("SELECT * FROM flarelobby_queue_releases")
-          .toArray(),
-      ).toEqual([]);
-    });
+    await runInDurableObject(
+      stub,
+      async (instance: MatchPoolDurableObject, state) => {
+        state.storage.sql.exec(
+          "INSERT INTO flarelobby_queue_releases(ticket_id,party_id,retry_at) VALUES(?,?,0)",
+          ticketId,
+          party.partyId,
+        );
+        await instance.alarm();
+        expect(
+          state.storage.sql
+            .exec("SELECT * FROM flarelobby_queue_releases")
+            .toArray(),
+        ).toEqual([]);
+      },
+    );
     expect(
       (await partyStub.getSnapshot({ gatewayPrincipal }))?.queuedTicket,
     ).toBeNull();
