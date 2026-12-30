@@ -9,7 +9,7 @@
     "lib": ["ES2024", "DOM"],
     "types": [
       "../../../packages/cloudflare/worker-configuration.d.ts",
-      "@cloudflare/vitest-pool-workers/types"
+      "@cloudflare/vitest-plugin/types"
     ],
     "paths": {
       "@flarelobby/client": ["../../../packages/client/src/index.ts"],

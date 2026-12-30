@@ -1,9 +1,6 @@
 import { fileURLToPath } from "node:url";
 
-import {
-  cloudflareTest,
-  readD1Migrations,
-} from "@cloudflare/vitest-pool-workers";
+import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
 const testTokenSecret = "flarelobby-hosted-demo-test-secret";

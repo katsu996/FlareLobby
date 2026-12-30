@@ -51,8 +51,8 @@
   },
   "devDependencies": {
     "@changesets/cli": "2.31.1",
-    "@cloudflare/vitest-pool-workers": "0.23.0",
-    "@vitest/coverage-istanbul": "4.1.12",
+    "@cloudflare/vitest-plugin": "1.13.2",
+    "@vitest/coverage-istanbul": "5.1.2",
     "jose": "6.3.1",
     "mermaid": "11.17.2",
     "oxfmt": "0.84.0",
@@ -61,7 +61,7 @@
     "typescript": "7.1.2",
     "vitepress": "1.6.4",
     "vitepress-plugin-mermaid": "2.0.17",
-    "vitest": "4.1.12",
+    "vitest": "5.1.2",
     "wrangler": "4.177.0"
   },
   "packageManager": "pnpm@12.30.0",
