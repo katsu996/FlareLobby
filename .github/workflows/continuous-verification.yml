@@ -46,7 +46,7 @@ jobs:
         run: pnpm coverage:summary
       - name: Upload coverage reports
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-reports-${{ github.run_number }}
           path: |
@@ -95,7 +95,7 @@ jobs:
 
       - name: Upload consumer failure bundle
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: consumer-failure-${{ github.run_number }}
           path: /tmp/flarelobby-consumer-failure-*
