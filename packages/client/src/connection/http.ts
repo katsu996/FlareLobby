@@ -84,17 +84,13 @@ function readRetryAfter(response: Response): number | undefined {
     return Number.isSafeInteger(seconds) ? seconds : undefined;
   }
   // Date.parse が受け付ける任意の文字列ではなく IMF-fixdate、RFC 850、asctime に限定する。
-  if (
-    !(
-      /^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(
-        value,
-      ) ||
-      /^[A-Za-z]+, \d{2}-[A-Za-z]{3}-\d{2} \d{2}:\d{2}:\d{2} GMT$/.test(
-        value,
-      ) ||
-      /^[A-Za-z]{3} [A-Za-z]{3} [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/.test(value)
-    )
-  )
+  if (!(
+    /^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(
+      value,
+    ) ||
+    /^[A-Za-z]+, \d{2}-[A-Za-z]{3}-\d{2} \d{2}:\d{2}:\d{2} GMT$/.test(value) ||
+    /^[A-Za-z]{3} [A-Za-z]{3} [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/.test(value)
+  ))
     return undefined;
   const retryAt = Date.parse(value);
   return Number.isNaN(retryAt)
