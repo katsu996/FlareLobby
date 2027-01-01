@@ -2,6 +2,9 @@ packages:
   - "packages/*"
   - "examples/*"
 engineStrict: true
+overrides:
+  # Miniflare が ws の修正版を採用したら削除する。
+  "miniflare@5.20261217.1>ws@8.23.1": "8.23.4"
 allowBuilds:
   esbuild: true
   workerd: true
