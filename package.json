@@ -47,7 +47,7 @@
     "generate:worker-types": "pnpm --filter @flarelobby/cloudflare run generate:types",
     "check:worker-types": "pnpm --filter @flarelobby/cloudflare run check:types",
     "changeset": "changeset",
-    "version-packages": "changeset version"
+    "version-packages": "changeset version --allow-no-changes"
   },
   "devDependencies": {
     "@changesets/cli": "3.2.0",
