@@ -50,7 +50,7 @@
     "version-packages": "changeset version"
   },
   "devDependencies": {
-    "@changesets/cli": "2.31.1",
+    "@changesets/cli": "3.2.0",
     "@cloudflare/vitest-plugin": "1.13.2",
     "@vitest/coverage-istanbul": "5.1.2",
     "jose": "6.3.1",
